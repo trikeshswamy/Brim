@@ -344,7 +344,7 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 0.40.0;
+				MARKETING_VERSION = 0.40.1;
 				BRIM_BUNDLE_ID = com.theojones.Brim;
 				BRIM_DISPLAY_NAME = Brim;
 				PRODUCT_BUNDLE_IDENTIFIER = "$(BRIM_BUNDLE_ID)";
@@ -379,7 +379,7 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 0.40.0;
+				MARKETING_VERSION = 0.40.1;
 				BRIM_BUNDLE_ID = com.theojones.Brim;
 				BRIM_DISPLAY_NAME = Brim;
 				PRODUCT_BUNDLE_IDENTIFIER = "$(BRIM_BUNDLE_ID)";

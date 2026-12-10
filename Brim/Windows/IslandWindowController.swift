@@ -139,6 +139,9 @@ final class IslandWindowController {
     // MARK: - Following the coordinator
 
     private func applyCurrentState() {
+        // First, so the surface read below is already the one for this display and look.
+        coordinator.setNotchWings(IslandMetrics.wings(appearance: settings.appearance,
+                                                      geometry: geometryStore.value) != nil)
         let surface = coordinator.surface
         let appearance = settings.appearance
         let geometry = geometryStore.value

@@ -190,15 +190,36 @@ public final class IslandCoordinator {
     }
 
     public func setKeptStyle(_ style: KeptStyle) {
-        guard style != state.keptStyle else { return }
-        state.keptStyle = style
-        reevaluate()
+        chosenKeptStyle = style
+        applyStyles()
     }
 
     /// Settings → Island → "When nothing plays": Brim asleep, the slim line, or hidden.
     public func setIdleStyle(_ style: IdleStyle) {
-        guard style != state.idleStyle else { return }
-        state.idleStyle = style
+        chosenIdleStyle = style
+        applyStyles()
+    }
+
+    /// The Notch look on a notched display: what rests sits in the black wings beside the camera.
+    public func setNotchWings(_ on: Bool) {
+        guard on != notchWings else { return }
+        notchWings = on
+        applyStyles()
+    }
+
+    private var chosenKeptStyle: KeptStyle = .pill
+    private var chosenIdleStyle: IdleStyle = .hidden
+    private var notchWings = false
+
+    /// Your styles, except the slim line in the notch wings: there it was the same black pill showing only a 16 pt
+    /// line in one wing (your screenshot, 2026-12-10), so music rests as the pill and an idle Brim sleeps instead.
+    /// Your setting is kept: on a display without a notch the slim line comes back.
+    private func applyStyles() {
+        let kept: KeptStyle = notchWings && chosenKeptStyle == .slimLine ? .pill : chosenKeptStyle
+        let idle: IdleStyle = notchWings && chosenIdleStyle == .slimLine ? .asleep : chosenIdleStyle
+        guard kept != state.keptStyle || idle != state.idleStyle else { return }
+        state.keptStyle = kept
+        state.idleStyle = idle
         reevaluate()
     }
 

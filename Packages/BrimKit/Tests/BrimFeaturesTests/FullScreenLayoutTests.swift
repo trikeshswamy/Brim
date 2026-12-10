@@ -5,27 +5,30 @@ import Testing
 /// The full-screen player is laid out like Apple Music's, measured from your screenshots of Apple Music on the
 /// 1440 × 900 Mac (2026-11-16) and a 1920 × 1080 TV (2026-11-14).
 struct FullScreenLayoutTests {
-    @Test func theMacMatchesAppleMusicThere() {
-        let mac = FullScreenLayout(size: CGSize(width: 1440, height: 900))
-        #expect(mac.artSize == 403)         // Apple's: 403
-        #expect(mac.columnWidth == 403)     // Apple's controls: as wide as the cover
-        #expect(mac.columnCenterX == 360)   // Apple's cover: centred at 360
-        #expect(mac.sideX == 739)           // Apple's lyrics: from 742
-        #expect(mac.lyricsSize == 38)       // Apple's: about 38 (its capital I is 26.6 pt tall)
-        #expect(mac.lyricsSpacing == 47)
-        #expect(mac.controlSpacing == 40)
-        #expect(mac.sideX + mac.lyricsWidth <= 1440 * 0.94)
+    /// Your M5 (1470 × 956), the 27 Nov mockup's gutters (approved 2026-12-10).
+    @Test func theM5GetsGutters() {
+        let m5 = FullScreenLayout(size: CGSize(width: 1470, height: 956))
+        #expect(m5.gutter == 76)
+        #expect(m5.artSize == 568)          // was 404
+        #expect(m5.columnWidth == 568)
+        #expect(m5.columnCenterX == 360)    // gutter + half the cover
+        #expect(m5.sideX == 720)            // two gutters + the cover
+        #expect(m5.lyricsWidth == 674)      // to a gutter from the right edge
+        #expect(m5.lyricsSize == 47)        // was 38
+        #expect(m5.sideHeight == 804)
+        #expect(m5.sideX + m5.lyricsWidth == 1470 - m5.gutter)
     }
 
-    @Test func aTVMatchesAppleMusicThere() {
+    @Test func the1440MacAndATV() {
+        let mac = FullScreenLayout(size: CGSize(width: 1440, height: 900))
+        #expect(mac.gutter == 72)
+        #expect(mac.artSize == 560)         // the 27 Nov mockup: 560
+        #expect(mac.sideX == 704)           // the mockup: 704
+        #expect(mac.lyricsSize == 46)
         let tv = FullScreenLayout(size: CGSize(width: 1920, height: 1080))
-        #expect(tv.artSize == 404)          // Apple's: 392
-        #expect(tv.columnWidth == 538)      // Apple's: 538
-        #expect(tv.columnCenterX == 480)    // Apple's: 480
-        #expect(tv.sideX == 985)            // Apple's: 983
-        #expect(tv.lyricsWidth >= 809)      // Apple's longest line there: 809
-        #expect(tv.lyricsSize == 50.5)      // Apple's: about 50
-        #expect(tv.controlSpacing == 70)
+        #expect(tv.gutter == 86)
+        #expect(tv.artSize == 720)          // the height decides: 1080 − 2 × 86 − 188
+        #expect(tv.lyricsSize == 61)
     }
 
     @Test func theTwoSidesNeverOverlap() {

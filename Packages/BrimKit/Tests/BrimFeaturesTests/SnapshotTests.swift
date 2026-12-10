@@ -189,15 +189,17 @@ struct SnapshotTests {
         for _ in 0..<100 where modes.modes == nil { try await Task.sleep(for: .milliseconds(10)) }
         let view = FullScreenPlayerView(nowPlaying: nowPlaying, lyrics: lyrics, hud: hud, modes: modes, settings: settings,
                                         actions: FullScreenActions(close: {}))
-            .frame(width: 1440, height: 900)
-            .environment(\.offscreenRender, true)
-        let renderer = ImageRenderer(content: view)
-        renderer.scale = 1
-        let image = try #require(renderer.nsImage)
-        let tiff = try #require(image.tiffRepresentation)
-        let rep = try #require(NSBitmapImageRep(data: tiff))
-        let png = try #require(rep.representation(using: .png, properties: [:]))
-        try png.write(to: out.appendingPathComponent("fullscreen-1.png"))
+        // Your M5 (1470 × 956, where the gutters were drawn) and the 1440 × 900 Mac.
+        for (name, size) in [("fullscreen-m5", CGSize(width: 1470, height: 956)), ("fullscreen-1", CGSize(width: 1440, height: 900))] {
+            let renderer = ImageRenderer(content: view.frame(width: size.width, height: size.height)
+                .environment(\.offscreenRender, true))
+            renderer.scale = 1
+            let image = try #require(renderer.nsImage)
+            let tiff = try #require(image.tiffRepresentation)
+            let rep = try #require(NSBitmapImageRep(data: tiff))
+            let png = try #require(rep.representation(using: .png, properties: [:]))
+            try png.write(to: out.appendingPathComponent("\(name).png"))
+        }
         lyrics.endDisplay()
     }
 

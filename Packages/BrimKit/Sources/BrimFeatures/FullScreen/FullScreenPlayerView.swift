@@ -43,8 +43,8 @@ public struct FullScreenPlayerView: View {
 
     public var body: some View {
         GeometryReader { proxy in
-            // Apple Music's halves (FullScreenLayout): the cover and controls centred in the left half, the lyrics or
-            // queue from just right of the middle. Alone, the left side moves to the centre.
+            // Gutters (FullScreenLayout): the cover and controls on the left, a gutter in from the edge, the lyrics or
+            // queue a gutter after them. Alone, the left side moves to the centre.
             let layout = FullScreenLayout(size: proxy.size)
             let hasSide = showsQueue || showsLyricsColumn
             ZStack(alignment: .topLeading) {
@@ -56,7 +56,7 @@ public struct FullScreenPlayerView: View {
                 ZStack(alignment: .leading) {
                     if let queue, showsQueue {
                         QueueColumn(queue: queue, nowPlaying: nowPlaying, history: history, modes: modes.modes)
-                            .frame(width: layout.lyricsWidth, height: proxy.size.height * 0.72)
+                            .frame(width: layout.lyricsWidth, height: layout.sideHeight)
                             .transition(.opacity.combined(with: .move(edge: .trailing)))
                     } else if showsLyricsColumn {
                         Group {
@@ -89,7 +89,7 @@ public struct FullScreenPlayerView: View {
                                     .onDisappear { lyrics.endSync(in: .fullScreen) }
                             }
                         }
-                        .frame(width: layout.lyricsWidth, height: proxy.size.height * 0.72)
+                        .frame(width: layout.lyricsWidth, height: layout.sideHeight)
                         .transition(.opacity.combined(with: .move(edge: .trailing)))
                     }
                 }
