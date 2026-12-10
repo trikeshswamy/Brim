@@ -28,6 +28,18 @@ Needs a Mac with Apple silicon and macOS 26 or later.
 3. Open Brim. macOS blocks it the first time.
 4. Open System Settings → Privacy & Security → scroll down → **Open Anyway**. You do this once.
 
+Or install from Terminal, with no warning to click through. Read the script first: it's short.
+
+```bash
+curl -fsSLO https://raw.githubusercontent.com/trikeshswamy/Brim/main/install.sh
+less install.sh
+bash install.sh
+```
+
+It checks the download's SHA-256 and that Brim is signed with Brim's own certificate, copies it to Applications and
+opens it. No password, no sudo, nothing deleted. Brim isn't notarized by Apple (that costs $99 a year), so either
+way you're trusting this repository rather than Apple.
+
 Brim then shows you around. Every answer is in Brim: Settings → Help & Feedback.
 
 ## Privacy
