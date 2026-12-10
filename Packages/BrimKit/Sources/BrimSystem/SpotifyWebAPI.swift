@@ -379,7 +379,7 @@ public actor SpotifyWebAPI: SpotifyAccountService, SpotifyCoverService {
 nonisolated enum SpotifyKeychain {
     private static var base: [String: Any] {
         [kSecClass as String: kSecClassGenericPassword,
-         kSecAttrService as String: "com.theojones.Brim.spotify",
+         kSecAttrService as String: "\(AppIdentity.reverseDNS()).spotify",  // Brim Dev: its own sign-in
          kSecAttrAccount as String: "refresh-token"]
     }
 

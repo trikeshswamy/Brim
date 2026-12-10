@@ -44,17 +44,40 @@ public final class IslandSettings {
     public var settingsShortcut: Bool { didSet { defaults.set(settingsShortcut, forKey: Key.settingsShortcut) } }
     /// Set by the app: macOS refused ⌥⌘, because another app already uses it.
     public var settingsShortcutTaken = false
+    /// ⌃⌥N opens Quick add from any app (2026-11-26), while Quick add is on.
+    public var quickAddShortcut: Bool { didSet { defaults.set(quickAddShortcut, forKey: Key.quickAddShortcut) } }
+    /// Set by the app: macOS refused ⌃⌥N because another app already uses it.
+    public var quickAddShortcutTaken = false
     /// The two buttons beside the play controls (C1): Shuffle & Repeat, or Favorite & Output.
     public var sideButtons: SideButtons { didSet { defaults.set(sideButtons.rawValue, forKey: Key.sideButtons) } }
     /// Settings → Notices → Battery: plugging in, fully charged, Low Power Mode (P-4). On at first.
     public var batteryNotices: Bool { didSet { defaults.set(batteryNotices, forKey: Key.batteryNotices) } }
     /// Settings → Notices → AirPods and headphones: their battery when they connect (P-4). On at first.
     public var headphonesNotices: Bool { didSet { defaults.set(headphonesNotices, forKey: Key.headphonesNotices) } }
+    /// Settings → Notices → Claude Code: "Claude is done" / "Claude needs you" (2026-11-23). Off at first: it needs
+    /// Brim's hook in Claude Code (scripts/install-claude-hook.sh).
+    public var claudeNotices: Bool { didSet { defaults.set(claudeNotices, forKey: Key.claudeNotices) } }
     /// Settings → Calendar → Show your next event (F8). On at first only if Calendar access was already given,
     /// so a first launch never surprises you with a prompt (PRD F8: asked when you turn it on).
     public var calendarEnabled: Bool { didSet { defaults.set(calendarEnabled, forKey: Key.calendarEnabled) } }
     /// Settings → Calendar → Remind me 5 minutes before. On at first.
     public var calendarReminders: Bool { didSet { defaults.set(calendarReminders, forKey: Key.calendarReminders) } }
+    /// Settings → Calendar → Quick add (2026-11-23): a + in the Calendar tab for a reminder or an event. Off at first.
+    public var quickAdd: Bool { didSet { defaults.set(quickAdd, forKey: Key.quickAdd) } }
+    /// Calendar v2 (2026-11-25; always on since 2026-11-26): the time and + / ⚙ in the tab row's
+    /// corners, and ‹ Today › arrows to browse days. Off at first.
+    /// Calendar v2 is the Calendar tab (your call, 2026-11-26: "the default and not an optional feature"; it was a
+    /// switch, off). Kept as a name so the layout code reads the same; the old switch's saved value is ignored.
+    public var calendarNewLayout: Bool { true }
+    /// Settings → Timers → After Focus, ask what you got done (the Focus card, 2026-11-23). Off at first.
+    public var focusCard: Bool { didSet { defaults.set(focusCard, forKey: Key.focusCard) } }
+    /// Settings → General → Clock (2026-11-23): Match macOS, 12-hour or 24-hour.
+    public var clockFormat: ClockFormat {
+        didSet {
+            defaults.set(clockFormat.rawValue, forKey: Key.clockFormat)
+            Clock.format = clockFormat  // before any view redraws with it
+        }
+    }
     /// Settings → Calendar → the calendars you switched off (their identifiers). All on at first.
     public var hiddenCalendars: Set<String> { didSet { defaults.set(Array(hiddenCalendars).sorted(), forKey: Key.hiddenCalendars) } }
 
@@ -83,11 +106,15 @@ public final class IslandSettings {
             Key.fullScreenQueue: false,
             Key.lyricsSweep: true,
             Key.settingsShortcut: true,
+            Key.quickAddShortcut: true,
             Key.sideButtons: SideButtons.shuffleRepeat.rawValue,
             Key.batteryNotices: true,
             Key.headphonesNotices: headphonesOnAtFirst,
+            Key.claudeNotices: false,
             Key.calendarEnabled: calendarOnAtFirst,
             Key.calendarReminders: true,
+            Key.quickAdd: false,
+            Key.focusCard: false,
         ])
         keepPillVisible = defaults.bool(forKey: Key.keepPill)
         idleStyle = IdleStyle(rawValue: defaults.string(forKey: Key.idleStyle) ?? "") ?? .asleep
@@ -108,11 +135,18 @@ public final class IslandSettings {
         fullScreenQueue = defaults.bool(forKey: Key.fullScreenQueue)
         lyricsSweep = defaults.bool(forKey: Key.lyricsSweep)
         settingsShortcut = defaults.bool(forKey: Key.settingsShortcut)
+        quickAddShortcut = defaults.bool(forKey: Key.quickAddShortcut)
         sideButtons = SideButtons(rawValue: defaults.string(forKey: Key.sideButtons) ?? "") ?? .shuffleRepeat
         batteryNotices = defaults.bool(forKey: Key.batteryNotices)
         headphonesNotices = defaults.bool(forKey: Key.headphonesNotices)
+        claudeNotices = defaults.bool(forKey: Key.claudeNotices)
         calendarEnabled = defaults.bool(forKey: Key.calendarEnabled)
         calendarReminders = defaults.bool(forKey: Key.calendarReminders)
+        quickAdd = defaults.bool(forKey: Key.quickAdd)
+        focusCard = defaults.bool(forKey: Key.focusCard)
+        let clock = ClockFormat(rawValue: defaults.string(forKey: Key.clockFormat) ?? "") ?? .system
+        clockFormat = clock
+        Clock.format = clock
         hiddenCalendars = Set(defaults.stringArray(forKey: Key.hiddenCalendars) ?? [])
     }
 
@@ -142,11 +176,17 @@ public final class IslandSettings {
         static let fullScreenQueue = "queue.fullScreen"
         static let lyricsSweep = "lyrics.sweep"
         static let settingsShortcut = "shortcut.settings"
+        static let quickAddShortcut = "shortcut.quickAdd"
         static let sideButtons = "controls.sideButtons"
         static let batteryNotices = "notices.battery"
         static let headphonesNotices = "notices.headphones"
+        static let claudeNotices = "notices.claude"
         static let calendarEnabled = "calendar.enabled"
         static let calendarReminders = "calendar.reminders"
+        static let quickAdd = "calendar.quickAdd"
+        static let calendarNewLayout = "calendar.newLayout"
+        static let focusCard = "timers.focusCard"
+        static let clockFormat = "clock.format"
         static let hiddenCalendars = "calendar.hidden"
     }
 }

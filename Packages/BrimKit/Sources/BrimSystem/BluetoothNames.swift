@@ -10,6 +10,14 @@ enum BluetoothNames {
         return paired.first { hex($0.addressString) == hex(address) }.flatMap(productName(of:))
     }
 
+    /// The paired device's minor class (1 headset, 6 headphones, 5 speaker…), so the output shows the right icon.
+    static func minorClass(address: String) -> Int? {
+        let paired = (IOBluetoothDevice.pairedDevices() as? [IOBluetoothDevice]) ?? []
+        guard let device = paired.first(where: { hex($0.addressString) == hex(address) }),
+              Int(device.deviceClassMajor) == Int(kBluetoothDeviceClassMajorAudio) else { return nil }
+        return Int(device.deviceClassMinor)
+    }
+
     static func productName(of device: IOBluetoothDevice) -> String? {
         func number(_ key: String) -> Int {
             guard device.responds(to: NSSelectorFromString(key)) else { return 0 }

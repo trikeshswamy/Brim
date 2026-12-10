@@ -140,6 +140,20 @@ struct SourceSwitchingTests {
         #expect(store.item?.title == "A site is playing media")
     }
 
+    /// Your repro (2026-11-27): Brim started with Spotify already playing (no announcement since), a Dia video took Now
+    /// Playing, then paused; Spotify kept playing, but the island stayed on the paused tab until you touched Spotify.
+    @Test func spotifySeenOnlyThroughNowPlayingComesBackAfterThePausedTab() async {
+        let (store, _, _) = make()
+        store.handle(.item(spotifyItem()))                  // macOS: Spotify playing; Spotify itself said nothing yet
+        await waitFor { store.item?.sourceBundleIdentifier == "com.spotify.client" }
+        store.handle(.item(video(playing: true)))           // the Dia video starts and takes Now Playing
+        await waitFor { store.item?.sourceBundleIdentifier != "com.spotify.client" }
+        store.handle(.item(video(playing: false)))          // …and pauses, holding Now Playing
+        await waitFor { store.source == .player(.spotify) }
+        #expect(store.source == .player(.spotify))
+        #expect(store.item?.isPlaying == true)
+    }
+
     /// Recorded 2026-10-02: macOS's Now Playing stayed on a paused tab for 9 minutes while Spotify played 9 songs, and
     /// they showed no covers. Brim now asks Spotify's Web API, once per song.
     @Test func spotifyOnItsOwnGetsEachSongsCover() async {

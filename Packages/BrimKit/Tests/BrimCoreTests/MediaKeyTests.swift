@@ -18,6 +18,20 @@ struct MediaKeyTests {
         #expect(MediaKeyPress.decode(data1: data1(code: 3, down: true), optionShift: false)?.key == .brightnessDown)
     }
 
+    /// 2026-11-23 (first found in 0.19.4): ⌘ or ⌃ on a brightness key is macOS's own shortcut.
+    @Test func commandOrControlOnBrightnessIsMacOSsShortcut() {
+        let mirroring = MediaKeyPress.decode(data1: data1(code: 3, down: true), optionShift: false, command: true)
+        #expect(mirroring?.isMacOSShortcut == true)                                        // ⌘ + Brightness Down: mirroring
+        #expect(MediaKeyPress(key: .brightnessUp, isDown: true, command: true).isMacOSShortcut)
+        #expect(MediaKeyPress(key: .brightnessDown, isDown: true, control: true).isMacOSShortcut)  // external display
+        #expect(MediaKeyPress(key: .brightnessUp, isDown: true, fine: true, control: true).isMacOSShortcut)
+        let fine = MediaKeyPress.decode(data1: data1(code: 3, down: true), optionShift: true)
+        #expect(fine?.isMacOSShortcut == false && fine?.fine == true)                      // ⌥⇧ stays Brim's small step
+        #expect(MediaKeyPress(key: .brightnessDown, isDown: true).isMacOSShortcut == false)
+        #expect(MediaKeyPress(key: .volumeDown, isDown: true, command: true).isMacOSShortcut == false)
+        #expect(MediaKeyPress(key: .volumeUp, isDown: true, control: true).isMacOSShortcut == false)  // ⌃ volume: Brim's
+    }
+
     @Test func leavesOtherKeysToMacOS() {
         #expect(MediaKeyPress.decode(data1: data1(code: 16, down: true), optionShift: false) == nil)  // play/pause
         #expect(MediaKeyPress.decode(data1: data1(code: 21, down: true), optionShift: false) == nil)  // keyboard light

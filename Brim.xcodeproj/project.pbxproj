@@ -329,7 +329,7 @@
 				ENABLE_HARDENED_RUNTIME = YES;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
-				INFOPLIST_KEY_CFBundleDisplayName = Brim;
+				INFOPLIST_KEY_CFBundleDisplayName = "$(BRIM_DISPLAY_NAME)";
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				INFOPLIST_KEY_LSUIElement = YES;
@@ -337,14 +337,17 @@
 				INFOPLIST_KEY_NSAppleEventsUsageDescription = "Brim reads and changes shuffle and repeat in Spotify and Music, so the island's buttons always match the player.";
 				INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription = "Brim shows your AirPods' left, right and case battery when they connect.";
 				INFOPLIST_KEY_NSCalendarsFullAccessUsageDescription = "Brim shows your next event in the island and reminds you 5 minutes before it starts. Nothing leaves your Mac.";
+				INFOPLIST_KEY_NSRemindersFullAccessUsageDescription = "Quick add puts the reminders you type in Brim into your Reminders list. Nothing leaves your Mac.";
 				CODE_SIGN_ENTITLEMENTS = Config/Brim.entitlements;
 				INFOPLIST_FILE = Config/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 0.39.8;
-				PRODUCT_BUNDLE_IDENTIFIER = com.theojones.Brim;
+				MARKETING_VERSION = 0.40.0;
+				BRIM_BUNDLE_ID = com.theojones.Brim;
+				BRIM_DISPLAY_NAME = Brim;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(BRIM_BUNDLE_ID)";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_APPROACHABLE_CONCURRENCY = YES;
 				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
@@ -361,7 +364,7 @@
 				ENABLE_HARDENED_RUNTIME = YES;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
-				INFOPLIST_KEY_CFBundleDisplayName = Brim;
+				INFOPLIST_KEY_CFBundleDisplayName = "$(BRIM_DISPLAY_NAME)";
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				INFOPLIST_KEY_LSUIElement = YES;
@@ -369,14 +372,17 @@
 				INFOPLIST_KEY_NSAppleEventsUsageDescription = "Brim reads and changes shuffle and repeat in Spotify and Music, so the island's buttons always match the player.";
 				INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription = "Brim shows your AirPods' left, right and case battery when they connect.";
 				INFOPLIST_KEY_NSCalendarsFullAccessUsageDescription = "Brim shows your next event in the island and reminds you 5 minutes before it starts. Nothing leaves your Mac.";
+				INFOPLIST_KEY_NSRemindersFullAccessUsageDescription = "Quick add puts the reminders you type in Brim into your Reminders list. Nothing leaves your Mac.";
 				CODE_SIGN_ENTITLEMENTS = Config/Brim.entitlements;
 				INFOPLIST_FILE = Config/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 0.39.8;
-				PRODUCT_BUNDLE_IDENTIFIER = com.theojones.Brim;
+				MARKETING_VERSION = 0.40.0;
+				BRIM_BUNDLE_ID = com.theojones.Brim;
+				BRIM_DISPLAY_NAME = Brim;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(BRIM_BUNDLE_ID)";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_APPROACHABLE_CONCURRENCY = YES;
 				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;

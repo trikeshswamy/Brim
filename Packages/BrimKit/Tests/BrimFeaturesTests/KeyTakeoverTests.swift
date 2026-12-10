@@ -120,6 +120,19 @@ struct KeyTakeoverTests {
         #expect(rig.takeover.handle(MediaKeyPress(key: .volumeUp, isDown: false)))
     }
 
+    /// 2026-11-23: ⌘ + Brightness Down reaches macOS (display mirroring), and so does ⌃ + brightness.
+    @Test func commandBrightnessDownGoesToMacOSForMirroring() {
+        let rig = makeRig()
+        #expect(rig.takeover.handle(MediaKeyPress(key: .brightnessDown, isDown: true, command: true)) == false)
+        #expect(rig.takeover.handle(MediaKeyPress(key: .brightnessDown, isDown: false, command: true)) == false)
+        #expect(rig.takeover.handle(MediaKeyPress(key: .brightnessUp, isDown: true, control: true)) == false)
+        #expect(rig.takeover.handle(MediaKeyPress(key: .brightnessUp, isDown: false)) == false)  // ⌃ let go first
+        #expect(rig.brightness.value == 0.6173)   // Brim changed nothing
+        #expect(rig.hud.brightness == nil)
+        #expect(rig.takeover.handledPresses == 0)
+        #expect(rig.takeover.handle(MediaKeyPress(key: .brightnessUp, isDown: true)))  // plain brightness: still Brim's
+    }
+
     @Test func whatBrimCantHandleGoesBackToMacOS() {
         let rig = makeRig()
         rig.volume.state?.isAdjustable = false            // e.g. an HDMI output

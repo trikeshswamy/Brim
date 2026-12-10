@@ -13,31 +13,66 @@ struct TabBar: View {
     var keepAwakeHelp = ""
     /// Opens the lengths menu (10 min … Until I stop it, Turn Off).
     var onKeepAwake: () -> Void = {}
+    /// Calendar v2's narrower buttons (28 pt, was 34), on every tab while the new layout is on, so the row never jumps
+    /// when you switch tabs and the Calendar's corners fit beside 4 tabs.
+    var compact = false
     @Namespace private var highlight
 
+    private var tabWidth: CGFloat { Self.tabWidth(compact: compact) }
+    static func tabWidth(compact: Bool) -> CGFloat { compact ? 28 : 34 }
+    static func cupWidth(compact: Bool) -> CGFloat { compact ? 28 : 30 }
+    /// The whole capsule: `tabs` buttons, then the divider and the cup, 2 pt apart, 2 pt padding.
+    static func width(tabs: Int, compact: Bool) -> CGFloat {
+        CGFloat(tabs) * tabWidth(compact: compact) + 5 + cupWidth(compact: compact) + CGFloat(tabs + 1) * 2 + 4
+    }
+
+    /// Under a notch: the camera housing's width. The row splits around it (layout A, your pick 2026-12-10): Music and
+    /// Timers left of the camera, Calendar and the coffee right of it, in the row beside the camera.
+    var splitGap: CGFloat?
+
     var body: some View {
-        HStack(spacing: 2) {
-            tab(.music, symbol: "music.note", name: "Music")
-            tab(.timers, symbol: "timer", name: "Timers")
-            tab(.calendar, symbol: "calendar", name: "Calendar")
-            if let keepAwake {
-                Divider().frame(height: 12).padding(.horizontal, 2)
-                Button(action: onKeepAwake) {
-                    Image(systemName: keepAwake ? "cup.and.saucer.fill" : "cup.and.saucer")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(keepAwake ? Color.orange : Color.secondary)
-                        .frame(width: 30, height: 18)
-                        .background(keepAwake ? Color.orange.opacity(0.2) : .clear, in: Capsule())
-                        .contentShape(Capsule())
+        if let splitGap {
+            HStack(spacing: 0) {
+                capsule { tab(.music, symbol: "music.note", name: "Music"); tab(.timers, symbol: "timer", name: "Timers") }
+                    .frame(maxWidth: .infinity)
+                Color.clear.frame(width: splitGap)
+                capsule { tab(.calendar, symbol: "calendar", name: "Calendar"); cup }
+                    .frame(maxWidth: .infinity)
+            }
+        } else {
+            capsule {
+                tab(.music, symbol: "music.note", name: "Music")
+                tab(.timers, symbol: "timer", name: "Timers")
+                tab(.calendar, symbol: "calendar", name: "Calendar")
+                if keepAwake != nil {
+                    Divider().frame(height: 12).padding(.horizontal, 2)
                 }
-                .buttonStyle(.plain)
-                .help(keepAwake ? keepAwakeHelp : "Keep your Mac awake…")
-                .accessibilityLabel("Keep Mac awake")
-                .accessibilityValue(keepAwake ? keepAwakeHelp : "Off")
+                cup
             }
         }
-        .padding(2)
-        .background(Color.primary.opacity(0.06), in: Capsule())
+    }
+
+    private func capsule<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        HStack(spacing: 2) { content() }
+            .padding(2)
+            .background(Color.primary.opacity(0.06), in: Capsule())
+    }
+
+    @ViewBuilder private var cup: some View {
+        if let keepAwake {
+            Button(action: onKeepAwake) {
+                Image(systemName: keepAwake ? "cup.and.saucer.fill" : "cup.and.saucer")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(keepAwake ? Color.orange : Color.secondary)
+                    .frame(width: Self.cupWidth(compact: compact), height: 18)
+                    .background(keepAwake ? Color.orange.opacity(0.2) : .clear, in: Capsule())
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .help(keepAwake ? keepAwakeHelp : "Keep your Mac awake…")
+            .accessibilityLabel("Keep Mac awake")
+            .accessibilityValue(keepAwake ? keepAwakeHelp : "Off")
+        }
     }
 
     private func tab(_ page: ExpandedPage, symbol: String, name: String) -> some View {
@@ -45,7 +80,7 @@ struct TabBar: View {
             Image(systemName: symbol)
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(page == selected ? (page == .timers ? Color.orange : Color.primary) : Color.secondary)
-                .frame(width: 34, height: 18)
+                .frame(width: tabWidth, height: 18)
                 .background {
                     if page == selected {
                         Capsule()

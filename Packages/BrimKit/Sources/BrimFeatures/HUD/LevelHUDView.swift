@@ -15,12 +15,16 @@ struct LevelHUDView: View {
     let appearance: IslandAppearance
     let spokenText: String
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.islandUnderNotch) private var underNotch
 
     var body: some View {
         Group {
             switch style {
             case .standard:
-                if appearance.isSolidBlack {
+                if underNotch {
+                    // Under a notch (your pick, 2026-12-10, after macOS's own HUD): icon, segmented bar, label.
+                    SegmentedLevelBar(level: level, dimmed: dimmed, symbol: symbol, label: label)
+                } else if appearance.isSolidBlack {
                     FillBar(level: level, dimmed: dimmed, symbol: symbol, label: label, track: .white.opacity(0.18))
                 } else {
                     // Darker in Light Mode, so the track still reads as the iPhone's dark glass.
@@ -106,6 +110,51 @@ struct FillBar: View {
         }
         .foregroundStyle(color)
         .padding(.horizontal, 12)
+    }
+}
+
+/// macOS's own volume HUD, in black, to its measured numbers (your screenshot, macOS 27, 2026-12-10): a 20 pt icon
+/// 18 pt from the edge, then 16 segments 3 pt thick with 2 pt gaps over 214 pt, 26 pt from the right edge
+/// (18 + 24 + 19 + 214 + 26 = 301). An app or device name, when there is one, takes the right margin's place.
+struct SegmentedLevelBar: View {
+    let level: Double
+    let dimmed: Bool
+    let symbol: String
+    let label: String?
+    static let segments = 16
+    static let barWidth: CGFloat = 214
+
+    var body: some View {
+        let lit = Int((min(max(level, 0), 1) * Double(Self.segments)).rounded())
+        HStack(spacing: 0) {
+            Image(systemName: symbol)
+                .font(.system(size: 20, weight: .semibold))
+                .contentTransition(.symbolEffect(.replace))
+                .frame(width: 24, alignment: .leading)
+            Spacer().frame(width: 19)
+            HStack(spacing: 2) {
+                ForEach(0..<Self.segments, id: \.self) { index in
+                    Capsule()
+                        .fill(index < lit ? Color.white.opacity(dimmed ? 0.4 : 1) : Color.white.opacity(0.28))
+                        .frame(height: 3)
+                }
+            }
+            .frame(width: label == nil ? Self.barWidth : nil)
+            .frame(maxWidth: label == nil ? nil : .infinity)
+            .animation(.easeOut(duration: 0.12), value: lit)
+            if let label {
+                Text(label)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .frame(maxWidth: 64)
+                    .padding(.leading, 10)
+            }
+        }
+        .foregroundStyle(.white)
+        .padding(.leading, 18)
+        .padding(.trailing, label == nil ? 26 : 18)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
     }
 }
 

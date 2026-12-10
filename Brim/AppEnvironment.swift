@@ -49,6 +49,14 @@ final class AppEnvironment {
     lazy var timer = TimerStore(island: island, alarm: SystemTimerAlarm())
     /// Focus history (feature 3): sessions on your Mac, your labels.
     lazy var focusHistory = FocusHistoryStore(service: FocusHistoryFile())
+    /// The Focus card (2026-11-23): after a Focus session, the Timers tab asks what you got done; Save keeps it in
+    /// Focus history. Settings → Timers, off by default.
+    lazy var focusCard = FocusCardStore()
+    /// "Claude is done" / "Claude needs you" (2026-11-23): notes from Claude Code's hook, while you're in another app.
+    lazy var claude = ClaudeStore(service: ClaudeEventsFolder(), island: island,
+                                  frontApp: { NSWorkspace.shared.frontmostApplication?.bundleIdentifier })
+    /// Quick add (2026-11-23): the + in the Calendar tab opens its form inside the island (v2).
+    lazy var quickAdd = QuickAddStore(service: EventKitQuickAdd())
     /// Keep-awake (F11): the coffee switch.
     lazy var keepAwake = KeepAwakeStore(service: PowerAssertionKeepAwake(), island: island)
     let systemEvents = SystemEventsObserver()
@@ -69,7 +77,8 @@ final class AppEnvironment {
         rootView: IslandRootView(coordinator: island, nowPlaying: nowPlaying, hud: hud, lyrics: lyrics,
                                  modes: playerModes, settings: islandSettings, actions: islandActions, outputs: audioOutputs,
                                  battery: battery, headphones: headphones, calendar: calendar, timer: timer,
-                                 keepAwake: keepAwake, tips: tips, geometry: islandGeometry),
+                                 keepAwake: keepAwake, tips: tips, claude: claude, quickAdd: quickAdd,
+                                 timersCard: makeTimersCard(), geometry: islandGeometry),
         geometry: islandGeometry
     )
     private lazy var fullScreenPlayer = FullScreenPlayerController(
@@ -81,7 +90,8 @@ final class AppEnvironment {
                              appVolume: appVolume)
     }
     /// ⌥⌘, from any app opens Settings (2026-11-17).
-    private lazy var settingsHotKey = SettingsHotKey { [weak self] in self?.openSettings() }
+    private lazy var settingsHotKey = GlobalHotKey.settings { [weak self] in self?.openSettings() }
+    private lazy var quickAddHotKey = GlobalHotKey.quickAdd { [weak self] in self?.openQuickAdd() }
     /// Music's or Spotify's own volume, for the full-screen slider (2026-11-17).
     private lazy var appVolume = AppVolumeStore(service: playerControls, nowPlaying: nowPlaying)
     /// The first-launch welcome, round 3 (your picks, 2026-11-11): each permission only when you flip its switch.
@@ -225,6 +235,13 @@ final class AppEnvironment {
         // The calendar reminder's Join end opens the meeting; the rest of the pill opens the island as usual.
         islandWindow.onCompactClick = { [weak self] x, width in
             guard let self else { return false }
+            // "Claude is done": a click brings that Claude forward (the Claude app, or the terminal you use).
+            if self.island.surface == .compact(.claude) {
+                Usage.note("claude.click")
+                if let app = self.claude.event?.app { Self.bringForward(app) }
+                self.island.dismiss(.claude)
+                return true
+            }
             // "Time's up": the area beside Stop starts what's next (a Break after Focus, Focus after a Break);
             // anywhere else stops it.
             if self.island.surface == .compact(.timerDone) {
@@ -233,6 +250,8 @@ final class AppEnvironment {
                     self.timer.startNext()
                 } else {
                     self.timer.stopAlarm()
+                    // Your click on Time's up: the card opens, ready for your typing (never before a click).
+                    if self.focusCard.current != nil { self.openFocusCard() }
                 }
                 return true
             }
@@ -268,6 +287,13 @@ final class AppEnvironment {
             let taken = !self.settingsHotKey.setEnabled(self.islandSettings.settingsShortcut)
             if self.islandSettings.settingsShortcutTaken != taken { self.islandSettings.settingsShortcutTaken = taken }
         }
+        // ⌃⌥N opens Quick add from any app (2026-11-26): one key instead of island → Calendar → +.
+        observe { [weak self] in
+            guard let self else { return }
+            let wanted = self.islandSettings.quickAdd && self.islandSettings.quickAddShortcut
+            let taken = !self.quickAddHotKey.setEnabled(wanted)
+            if self.islandSettings.quickAddShortcutTaken != taken { self.islandSettings.quickAddShortcutTaken = taken }
+        }
         // ⌃ + the volume keys: only the music app's own volume, shown in Brim's HUD with a note (2026-11-17).
         keyTakeover.musicVolumeKey = { [weak self] up, fine in self?.appVolume.step(up: up, fine: fine) ?? false }
         appVolume.onStep = { [weak self] level, player in
@@ -288,8 +314,6 @@ final class AppEnvironment {
                 self.island.open(page: .timers)
             }
         }
-        islandWindow.timerRows = { [weak self] in min(self?.timer.items.count ?? 0, 2) }
-        islandWindow.agendaRows = { [weak self] in self?.calendar.agenda.count ?? 0 }
         islandWindow.pillMenu = { [weak self] in self?.makePillMenu() }
         islandWindow.onSwipe = { [weak self] side in
             // A swipe on a bubble hides that bubble; on the pill it brings hidden ones back; the pill always stays
@@ -347,6 +371,16 @@ final class AppEnvironment {
                                                  "right": battery.right ?? 0, "case": battery.caseLevel ?? 0,
                                                  "single": battery.single ?? 0])
         }
+        // Settings → Notices → Claude Code. Off: the notes folder isn't watched.
+        observe { [weak self] in
+            guard let self else { return }
+            self.claude.enabled = self.islandSettings.claudeNotices
+        }
+        claude.onEvent = { [weak self] event, shown in
+            // What happened and where it came from; never the project's name.
+            self?.healthLog.event("claude", ["kind": event.kind.rawValue, "desktop": event.app == .desktop,
+                                             "shown": shown])
+        }
         // Settings → Calendar. Enabling it never opens a permission prompt; Settings owns the explicit request.
         calendar.onReminder = { [weak self] lateBy in
             self?.healthLog.event("calendar-reminder", ["lateMs": Int((lateBy * 1000).rounded())])
@@ -363,6 +397,38 @@ final class AppEnvironment {
             self?.healthLog.event("timer-end", ["lateMs": Int((lateBy * 1000).rounded())])
         }
         timer.history = focusHistory
+        // Quick add's form (v2): the island grows for it and holds the keyboard while it's open. It closes if you
+        // switch tabs, the island closes some other way (the full-screen player), or you turn Quick add off.
+        islandWindow.quickAddHeight = { [weak self] in
+            guard let self, self.quickAdd.isOpen else { return nil }
+            return self.quickAdd.formHeight
+        }
+        observe { [weak self] in
+            guard let self else { return }
+            let open = self.quickAdd.isOpen
+            if open, !self.islandSettings.quickAdd || self.island.surface != .expanded(.calendar) {
+                self.quickAdd.close()
+                return
+            }
+            self.islandWindow.setTyping(open || self.cardWantsKeyboard())
+        }
+        // The Focus card. Before `timer.start()`: timers that ended while Brim was away get their card too.
+        observe { [weak self] in
+            guard let self else { return }
+            self.focusCard.enabled = self.islandSettings.focusCard
+        }
+        timer.onFocusSession = { [weak self] session in
+            guard let self else { return }
+            self.focusCard.ended(session)
+            // You stopped it just now: the card opens in the island, ready for your typing. Time's up waits for a click.
+            if !session.finished, session.end.timeIntervalSinceNow > -10, self.focusCard.current != nil {
+                self.openFocusCard()
+            }
+        }
+        focusCard.onSaved = { [weak self] session, answers in
+            self?.focusHistory.setNote(SessionNote(text: answers.output, energy: answers.energy, learned: answers.learned),
+                                       for: session)
+        }
         focusHistory.onEditLabels = { [weak self] in self?.openSettings() }
         focusHistory.start()
         timer.start()
@@ -437,6 +503,20 @@ final class AppEnvironment {
             // Debug: open the full-screen player at launch, for measuring it.
             DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in self?.fullScreenPlayer.open() }
         }
+        #if DEBUG
+        // `--preview-battery <charging|full|low|verylow>`: that battery notice, 3 s in, with a made-up reading.
+        if let at = CommandLine.arguments.firstIndex(of: "--preview-battery"), at + 1 < CommandLine.arguments.count {
+            let kind = CommandLine.arguments[at + 1]
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+                switch kind {
+                case "full": self?.battery.debugShow(.fullyCharged, state: BatteryState(level: 1, power: .charged, lowPowerMode: false))
+                case "low": self?.battery.debugShow(.lowBattery(critical: false), state: BatteryState(level: 0.2, power: .battery, lowPowerMode: false, minutesToEmpty: 72))
+                case "verylow": self?.battery.debugShow(.lowBattery(critical: true), state: BatteryState(level: 0.1, power: .battery, lowPowerMode: false))
+                default: self?.battery.debugShow(.pluggedIn(charging: true), state: BatteryState(level: 0.75, power: .charging, lowPowerMode: false, minutesToFull: 40))
+                }
+            }
+        }
+        #endif
         if let flag = CommandLine.arguments.firstIndex(of: "--hold-island"), flag + 1 < CommandLine.arguments.count {
             // Debug: open the island on a tab (music, timers, calendar) and keep it open 30 s wherever the pointer is,
             // so the real island can be screenshotted (0.13.2: the ruler's pointer, the artwork's inset).
@@ -451,6 +531,25 @@ final class AppEnvironment {
                 self?.island.open(page: page)
                 self?.islandWindow.debugHold(for: capture == nil ? 30 : 6)
             }
+            #if DEBUG
+            // `--switch-look <glass|black|blackPill>`: 4 s in, change the look the way Settings does, with the island
+            // open (your report 2026-11-26: the ruler went off after switching to Liquid Glass). Pair with --ruler-probe.
+            if let at = CommandLine.arguments.firstIndex(of: "--switch-look"), at + 1 < CommandLine.arguments.count,
+               let look = IslandAppearance(rawValue: CommandLine.arguments[at + 1]) {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in self?.islandSettings.appearance = look }
+            }
+            // `--toggle-mode`: Focus → Break at 4 s and back at 7 s, as the switch does (your report 2026-11-26: the
+            // Break slider lags). Pair with --ruler-probe to time the ruler's move.
+            if CommandLine.arguments.contains("--toggle-mode") {
+                for at in [4.0, 7.0] {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + at) { [weak self] in
+                        guard let self else { return }
+                        Log.island.notice("Ruler probe: switch to \(self.timer.mode == .focus ? "break" : "focus", privacy: .public)")
+                        self.timer.mode = self.timer.mode == .focus ? .rest : .focus
+                    }
+                }
+            }
+            #endif
             #if DEBUG
             if let capture, page == .music {
                 // `--capture-island <dir>`: pictures of the real island (its own window only, no screen recording)
@@ -505,6 +604,19 @@ final class AppEnvironment {
             if let error { Log.app.error("Relaunch failed: \(error.localizedDescription, privacy: .public)") }
             DispatchQueue.main.async { NSApp.terminate(nil) }
         }
+    }
+
+    /// ⌃⌥N: the island opens on Calendar with Quick add ready for typing; pressed again while it's open, it closes.
+    func openQuickAdd() {
+        guard islandSettings.quickAdd else { return }
+        if quickAdd.isOpen {
+            quickAdd.close()
+            return
+        }
+        Usage.note("quickAdd.shortcut")
+        island.open(page: .calendar)
+        // On the next turn: the island is on Calendar by then, so the form isn't closed for being on another tab.
+        DispatchQueue.main.async { [weak self] in self?.quickAdd.open() }
     }
 
     func openSettings() {
@@ -599,8 +711,43 @@ final class AppEnvironment {
                     guard let menu = self?.makeKeepAwakeMenu() else { return }
                     menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
                 }
-            }
+            },
+            quickAdd: { [weak self] in self?.quickAdd.open() }
         )
+    }
+
+    /// The Timers tab's card while it has something to show: the Focus card.
+    private func makeTimersCard() -> IslandCard? {
+        IslandCard(
+            isShowing: { [weak self] in self?.focusCard.current != nil },
+            content: { [unowned self] in AnyView(FocusCardView(store: self.focusCard)) },
+            onClick: { [weak self] in self?.focusCard.hasKeyboard = true })
+    }
+
+    /// Something besides Quick add that holds the island's keyboard: the Focus card while it has it, on the
+    /// Timers tab, with a session waiting.
+    private func cardWantsKeyboard() -> Bool {
+        if focusCard.hasKeyboard {
+            if focusCard.current != nil, island.surface == .expanded(.timers) { return true }
+            focusCard.hasKeyboard = false  // saved, discarded, another tab, or the island closed: keyboard back
+        }
+        return false
+    }
+
+    /// Opens the island on Timers with the card holding your keyboard.
+    private func openFocusCard() {
+        island.open(page: .timers)
+        focusCard.hasKeyboard = true
+    }
+
+    /// The Claude app, or the first terminal or editor that's running. Nothing running: nothing happens.
+    private static func bringForward(_ app: ClaudeApp) {
+        let running = NSWorkspace.shared.runningApplications
+        let target: NSRunningApplication? = switch app {
+        case .desktop: running.first { $0.bundleIdentifier == ClaudeGlanceRules.claudeApp }
+        case .terminal: running.first { ClaudeGlanceRules.terminals.contains($0.bundleIdentifier ?? "") }
+        }
+        target?.activate()
     }
 }
 

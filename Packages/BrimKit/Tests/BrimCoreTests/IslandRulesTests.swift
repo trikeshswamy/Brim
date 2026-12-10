@@ -327,6 +327,17 @@ struct TimerTests {
         #expect(!paused.hasEnded(at: t0.addingTimeInterval(99_999)))
     }
 
+    @Test func wingLabelFitsThirtySixPoints() {
+        // Your pick, 2026-12-10: minutes, the seconds only in the last minute, hours from an hour up.
+        #expect(TimerRules.wingLabel(12 * 60 + 4) == "12m")
+        #expect(TimerRules.wingLabel(60) == "1m")
+        #expect(TimerRules.wingLabel(59.2) == "1m")    // the clock still reads 1:00
+        #expect(TimerRules.wingLabel(42) == "0:42")
+        #expect(TimerRules.wingLabel(0.3) == "0:01")
+        #expect(TimerRules.wingLabel(3600) == "1h")
+        #expect(TimerRules.wingLabel(2 * 3600 + 5) == "2h")
+    }
+
     @Test func lastMinuteShowsSeconds() {
         #expect(TimerRules.bubbleLabel(60) == "1")
         #expect(TimerRules.bubbleLabel(59.2) == "1")    // the clock still reads 1:00
@@ -591,7 +602,11 @@ struct FocusQuietTests {
 struct OutputIconTests {
     @Test func eachOutputHasItsIcon() {
         #expect(AudioOutputKind.from(transport: "bltn", modelUID: "Speaker") == nil)              // built-in speakers
-        #expect(AudioOutputKind.from(transport: "blue", modelUID: "ffffffff ffffffff") == .headphones)  // your earbuds
+        #expect(AudioOutputKind.from(transport: "blue", modelUID: "ffffffff ffffffff") == .headphones)  // says nothing
+        #expect(AudioOutputKind.from(transport: "blue", modelUID: "ffffffff ffffffff", name: "OnePlus Nord Buds 3r") == .earbuds)
+        #expect(AudioOutputKind.from(transport: "blue", modelUID: "ffffffff ffffffff", name: "WH-1000XM5") { 6 } == .headphones)
+        #expect(AudioOutputKind.from(transport: "blue", modelUID: "ffffffff ffffffff", name: "Device") { 1 } == .earbuds)
+        #expect(AudioOutputKind.earbuds.symbolName == "earbuds")
         #expect(AudioOutputKind.from(transport: "blue", modelUID: "200e 4c") == .airpodsPro)      // Apple's 0x200E
         #expect(AudioOutputKind.from(transport: "blue", modelUID: "200a 4c") == .airpodsMax)
         #expect(AudioOutputKind.from(transport: "airp", modelUID: nil) == .airplay)

@@ -35,7 +35,9 @@ public final class CoreAudioOutputsService: AudioOutputsService {
             // Aggregate and virtual devices (Zoom, screen recorders) aren't places you'd send your music.
             guard transport != "grup", transport != "virt" else { return nil }
             let name = DeviceNames.usable(Self.name(of: id)) ?? Self.fallbackName(of: id, transport: transport)
-            return AudioOutput(id: id, name: name, kind: AudioOutput.kind(transport: transport, name: name))
+            let bluetooth = transport == "blue" || transport == "blea"
+            let minor = bluetooth ? Self.uid(of: id).flatMap { BluetoothNames.minorClass(address: String($0.prefix(17))) } : nil
+            return AudioOutput(id: id, name: name, kind: AudioOutput.kind(transport: transport, name: name, bluetoothMinor: minor))
         }
     }
 
@@ -58,14 +60,19 @@ public final class CoreAudioOutputsService: AudioOutputsService {
     /// ("AirPods Pro"; the output's ID starts with the Bluetooth address), anything else plainly.
     private static func fallbackName(of id: AudioObjectID, transport: String) -> String {
         guard transport == "blue" || transport == "blea" else { return "Sound output" }
-        var address = address(kAudioDevicePropertyDeviceUID)
-        var uid: Unmanaged<CFString>?
-        var size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
-        if AudioObjectGetPropertyData(id, &address, 0, nil, &size, &uid) == noErr, let uid,
-           let product = BluetoothNames.productName(address: String((uid.takeRetainedValue() as String).prefix(17))) {
+        if let uid = uid(of: id), let product = BluetoothNames.productName(address: String(uid.prefix(17))) {
             return product
         }
         return "Bluetooth headphones"
+    }
+
+    /// The device's UID; a Bluetooth one starts with its address ("70-F9-4A-…").
+    private static func uid(of id: AudioObjectID) -> String? {
+        var address = address(kAudioDevicePropertyDeviceUID)
+        var uid: Unmanaged<CFString>?
+        var size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+        guard AudioObjectGetPropertyData(id, &address, 0, nil, &size, &uid) == noErr, let uid else { return nil }
+        return uid.takeRetainedValue() as String
     }
 
     private static func hasOutput(_ id: AudioObjectID) -> Bool {

@@ -167,6 +167,14 @@ public enum TimerRules {
         return String(format: "%d:%02d", seconds / 60, seconds % 60)
     }
 
+    /// The timer's label in a 36 pt wing (your pick, 2026-12-10): "12m", the seconds only in the last minute ("0:42"),
+    /// "1h" from an hour up. A full "12:04" had to shrink to about 10 pt to fit.
+    public static func wingLabel(_ remaining: TimeInterval) -> String {
+        let seconds = Int(remaining.rounded(.up))
+        if seconds >= 3600 { return "\(seconds / 3600)h" }
+        return seconds >= 60 ? "\(seconds / 60)m" : String(format: "0:%02d", seconds)
+    }
+
     /// The ring bubble's label: the clock's minutes ("24" at 24:13), then seconds in the last minute ("45s").
     public static func bubbleLabel(_ remaining: TimeInterval) -> String {
         let seconds = Int(remaining.rounded(.up))

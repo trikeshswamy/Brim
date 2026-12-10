@@ -100,7 +100,7 @@ public final class BluetoothHeadphonesService: NSObject, HeadphonesService {
         }
         Log.devices.notice("Connected: sound device, at start: \(old)")
         watchDisconnect(device)
-        report(device, wasConnectedAtStart: old, attempt: 1, shown: false)
+        report(device, wasConnectedAtStart: old, shown: false)
     }
 
     private func handleDisconnect(_ notification: IOBluetoothUserNotification?, device: IOBluetoothDevice) {
@@ -120,12 +120,12 @@ public final class BluetoothHeadphonesService: NSObject, HeadphonesService {
                                                            selector: #selector(disconnected(_:device:)))
     }
 
-    /// Shows the connection at once (0.5 s after macOS reports it), with its levels if they're there; levels that come
-    /// later (AirPods: ~2 s) fill in the notice while it shows. It used to wait for the levels (every 2 s, up to 10 s):
-    /// your other earbuds never report any while newly connected, so their notice came 10.5 s late (your check,
-    /// 2026-10-01; seen in Brim's log).
-    private func report(_ device: IOBluetoothDevice, wasConnectedAtStart: Bool, attempt: Int, shown: Bool) {
-        let after = attempt == 1 ? 0.5 : 1.0
+    /// The notice waits up to 2 s for the levels, so the ring comes with it (your ask, 2026-11-27: your Nord Buds'
+    /// level arrives 1.5 s in, and the ring popped in a second after the notice). Asked at 0.5 s, then every 0.25 s.
+    /// Without levels by 2 s it shows "Connected", and levels that come by 5.5 s fill it in. (Waiting the full 10 s
+    /// was tried and dropped on 2026-10-01: some earbuds never report a level while newly connected.)
+    private func report(_ device: IOBluetoothDevice, wasConnectedAtStart: Bool, elapsed: Double = 0.5, shown: Bool) {
+        let after = elapsed == 0.5 ? 0.5 : 0.25
         DispatchQueue.main.asyncAfter(deadline: .now() + after) { [weak self] in
             MainActor.assumeIsolated {
                 guard let self else { return }
@@ -135,21 +135,22 @@ public final class BluetoothHeadphonesService: NSObject, HeadphonesService {
                 }
                 let name = Self.name(of: device)
                 self.names[BluetoothNames.hex(device.addressString)] = name
-                let elapsed = 0.5 + Double(attempt - 1)
                 if let battery = Self.battery(of: device, name: name) {
-                    Log.devices.notice("Battery after \(elapsed, format: .fixed(precision: 1)) s")
+                    Log.devices.notice("Battery after \(elapsed, format: .fixed(precision: 2)) s\(shown ? " (filled in)" : "", privacy: .public)")
                     self.continuation.yield(HeadphonesConnection(battery: battery, wasConnectedAtStart: wasConnectedAtStart,
                                                                  levelsLate: shown))
                     return
                 }
-                if !shown {
-                    // Now, without levels ("Connected"); they fill in if they come while the notice shows.
+                var shownNow = shown
+                if !shown, wasConnectedAtStart || elapsed >= HeadphonesNoticeRules.levelsWait {
+                    // "Connected" without levels; they fill in if they come while the notice shows.
                     self.continuation.yield(HeadphonesConnection(battery: HeadphonesBattery(name: name),
                                                                  wasConnectedAtStart: wasConnectedAtStart))
+                    shownNow = true
                 }
                 if wasConnectedAtStart { return }  // no notice for those: nothing to fill in
-                if attempt < 6 {
-                    self.report(device, wasConnectedAtStart: wasConnectedAtStart, attempt: attempt + 1, shown: true)
+                if elapsed < 5.5 {
+                    self.report(device, wasConnectedAtStart: wasConnectedAtStart, elapsed: elapsed + 0.25, shown: shownNow)
                 } else {
                     Log.devices.notice("No battery within 5.5 s")
                 }
@@ -172,8 +173,15 @@ public final class BluetoothHeadphonesService: NSObject, HeadphonesService {
             guard device.responds(to: NSSelectorFromString(key)) else { return 0 }
             return (device.value(forKey: key) as? NSNumber)?.intValue ?? 0
         }
-        return HeadphonesBattery.from(name: name, left: level("batteryPercentLeft"), right: level("batteryPercentRight"),
-                                      caseLevel: level("batteryPercentCase"), single: level("batteryPercentSingle"))
+        if let airPodsWay = HeadphonesBattery.from(name: name, left: level("batteryPercentLeft"),
+                                                   right: level("batteryPercentRight"),
+                                                   caseLevel: level("batteryPercentCase"),
+                                                   single: level("batteryPercentSingle")) {
+            return airPodsWay
+        }
+        // Not the AirPods way: macOS's own list of power sources (your Nord Buds are there, 2026-11-27).
+        guard let name, let single = AccessoryPowerSources.level(named: name) else { return nil }
+        return HeadphonesBattery(name: name, single: single)
     }
 
     /// The sound output whose ID starts with this Bluetooth address ("XX-XX-XX-XX-XX-XX:output", checked 2026-09-30).

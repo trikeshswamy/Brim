@@ -40,17 +40,43 @@ struct KeptMusicView: View {
     /// Nil: `IslandMetrics.pillArtSize` (20 pt in Glass, 19 in Black). Set only by the debug side-by-side.
     var artSize: CGFloat?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.islandWings) private var wings
+    @Environment(\.islandWingKeepAwake) private var wingKeepAwake
 
     var body: some View {
-        let art = artSize ?? IslandMetrics.pillArtSize(appearance: appearance)
-        HStack(spacing: 0) {
-            // One cover at a time, keyed by each real change, so the old one can turn away as the new one turns in.
-            ZStack {
-                ArtworkView(image: store.artwork, size: art, cornerRadius: 5)
-                    .id(store.artworkVersion)
-                    .transition(reduceMotion ? .opacity.animation(.easeInOut(duration: 0.25)) : ArtworkFlip.transition)
+        if let wings {
+            // Notched Notch look: the cover in the left wing, the bars in the right (or Keep awake's cup while it's
+            // on); nothing under the camera.
+            WingRow(wings: wings) { cover } right: {
+                if let cup = wingKeepAwake {
+                    KeepAwakeRing(period: cup.period, cupSize: 12)
+                        .frame(width: 22, height: 22)
+                        .accessibilityLabel(cup.status)
+                } else {
+                    WaveformView(isPlaying: store.isPlaying, tint: store.artworkTint)
+                }
             }
-            .frame(width: art, height: art)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(store.item.map { "Now playing: \($0.title)" } ?? "Now playing")
+        } else {
+            pill
+        }
+    }
+
+    private var art: CGFloat { artSize ?? IslandMetrics.pillArtSize(appearance: appearance) }
+
+    private var cover: some View {
+        ZStack {
+            ArtworkView(image: store.artwork, size: art, cornerRadius: 5)
+                .id(store.artworkVersion)
+                .transition(reduceMotion ? .opacity.animation(.easeInOut(duration: 0.25)) : ArtworkFlip.transition)
+        }
+        .frame(width: art, height: art)
+    }
+
+    private var pill: some View {
+        HStack(spacing: 0) {
+            cover  // one cover at a time, keyed by each real change, so the old one turns away as the new one turns in
             Spacer(minLength: 6)
             WaveformView(isPlaying: store.isPlaying, tint: store.artworkTint)
         }

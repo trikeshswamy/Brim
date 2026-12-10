@@ -33,8 +33,10 @@ final class HandoffController {
         guard panel == nil, let screen = ScreenLocator.islandScreen() else { return }
         let appearance = settings.appearance
         let resting = IslandSurface.compact(.keptMusic)
-        let bottom = IslandMetrics.topGap(for: resting, appearance: appearance)
-            + IslandMetrics.pillSize(appearance: appearance).height
+        let geometry = ScreenLocator.geometry(on: screen)
+        let bottom = geometry.panelTopInset(for: appearance)
+            + IslandMetrics.topGap(for: resting, appearance: appearance, geometry: geometry)
+            + IslandMetrics.size(for: resting, appearance: appearance, geometry: geometry).height
         let panel = NSPanel(contentRect: screen.frame, styleMask: [.borderless, .nonactivatingPanel],
                             backing: .buffered, defer: false)
         panel.level = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue - 1)

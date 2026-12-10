@@ -120,6 +120,8 @@ public struct FullScreenPlayerView: View {
                     } : nil,
                     queue != nil ? GlassSegments.Segment(symbol: "list.bullet", label: "Queue", isOn: showsQueue) {
                         settings.fullScreenQueue.toggle()
+                        // Counted for Up Next in the island (2026-11-23): built only if you use the queue here.
+                        if settings.fullScreenQueue { Usage.note("queue.open.fullScreen") }
                     } : nil,
                 ].compactMap { $0 })
                 // Tucked into the corner like Apple Music's (your screenshots, 2026-10-29).

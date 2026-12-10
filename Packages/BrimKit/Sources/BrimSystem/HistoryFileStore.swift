@@ -7,7 +7,7 @@ public struct HistoryFileStore: HistoryFile {
 
     public init(url: URL? = nil) {
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        self.url = url ?? support.appendingPathComponent("Brim/history.json")
+        self.url = url ?? support.appendingPathComponent("\(AppIdentity.supportFolderName())/history.json")
     }
 
     public func load() -> [String: [HistoryEntry]] {

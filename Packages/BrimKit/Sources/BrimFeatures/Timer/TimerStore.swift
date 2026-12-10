@@ -43,6 +43,8 @@ public final class TimerStore {
     @ObservationIgnored public var onEnd: ((_ lateBy: TimeInterval) -> Void)?
     /// Focus history (feature 3): the label for the next Focus timer, and where finished or stopped ones go.
     @ObservationIgnored public var history: FocusHistoryStore?
+    /// Each Focus session of a minute or more as it ends or you stop it, for the Focus card.
+    @ObservationIgnored public var onFocusSession: ((FocusSession) -> Void)?
 
     @ObservationIgnored private let island: IslandCoordinator
     @ObservationIgnored private let alarm: any TimerAlarm
@@ -199,7 +201,7 @@ public final class TimerStore {
         items.removeAll { $0.id == item.id }
         save()
         tellIsland()
-        let time = endedAt.formatted(date: .omitted, time: .shortened)
+        let time = Clock.time(endedAt)
         let what = "\(item.kind.title) timer (\(item.state.lengthText))"
         alarm.ring(title: "Time's up", body: away ? "Your \(what) ended at \(time)." : "Your \(what) is done.")
         onEnd?(lateBy)
@@ -209,6 +211,7 @@ public final class TimerStore {
     private func record(_ item: TimerItem, finished: Bool, at end: Date) {
         guard let session = FocusHistory.session(for: item, endedAt: end, finished: finished) else { return }
         history?.record(session)
+        onFocusSession?(session)
     }
 
     /// The island needs to know whether any timer runs (the ring) and whether you're focusing (decision 11).
@@ -284,10 +287,27 @@ struct TimerBubbleView: View {
 /// The timer on its own, same size as the music pill: icon and time left.
 struct TimerPillView: View {
     let timer: TimerStore
+    @Environment(\.islandWings) private var wings
 
     var body: some View {
         if let state = timer.state {
             TimelineView(.periodic(from: .now, by: 1)) { context in
+                if let wings {
+                    // Notched Notch look: the icon in the left wing, the time in the right (your pick, 2026-12-10).
+                    WingRow(wings: wings) {
+                        Image(systemName: state.isPaused ? "pause.fill" : "timer")
+                            .font(.system(size: 13, weight: .semibold))
+                    } right: {
+                        Text(TimerRules.wingLabel(state.remaining(at: context.date)))
+                            .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                            .lineLimit(1).minimumScaleFactor(0.8)
+                            .padding(.horizontal, 3)
+                            .contentTransition(.numericText(countsDown: true))
+                            .accessibilityLabel("\(TimerRules.clock(state.remaining(at: context.date))) left")
+                    }
+                    .foregroundStyle(timerOrange)
+                    .opacity(state.isPaused ? 0.6 : 1)
+                } else {
                 HStack(spacing: 6) {
                     Image(systemName: state.isPaused ? "pause.fill" : "timer")
                         .font(.system(size: 13, weight: .semibold))
@@ -296,6 +316,7 @@ struct TimerPillView: View {
                 }
                 .foregroundStyle(timerOrange)
                 .opacity(state.isPaused ? 0.6 : 1)
+                }
             }
         }
     }
@@ -331,7 +352,7 @@ struct TimerDoneView: View {
         HStack(spacing: 8) {
             Image(systemName: "timer").font(.system(size: 13, weight: .semibold)).foregroundStyle(timerOrange)
             if let ended = timer.ended, ended.whileAway {
-                Text("Ended at \(ended.at, format: .dateTime.hour().minute())").font(.system(size: 13, weight: .semibold))
+                Text("Ended at \(Clock.time(ended.at))").font(.system(size: 13, weight: .semibold))
             } else {
                 Text("Time's up").font(.system(size: 13, weight: .semibold))
                 if let ended = timer.ended {

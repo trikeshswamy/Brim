@@ -14,6 +14,12 @@ public struct IslandRootView: View {
     let outputs: AudioOutputsStore?
     let battery: BatteryStore?
     let headphones: HeadphonesStore?
+    /// "Claude is done" / "Claude needs you" (2026-11-23). Nil: none (tests, benches).
+    let claude: ClaudeStore?
+    /// Quick add's form in the Calendar tab (v2, 2026-11-23). Nil: none.
+    let quickAdd: QuickAddStore?
+    /// Drawn in the Timers tab in the ruler's place while it has a height (the end-of-session card, 2026-11-23).
+    let timersCard: IslandCard?
     let calendar: CalendarStore?
     let timer: TimerStore?
     let keepAwake: KeepAwakeStore?
@@ -27,8 +33,11 @@ public struct IslandRootView: View {
                 modes: PlayerModesStore, settings: IslandSettings, actions: IslandActions, outputs: AudioOutputsStore? = nil,
                 battery: BatteryStore? = nil, headphones: HeadphonesStore? = nil, calendar: CalendarStore? = nil,
                 timer: TimerStore? = nil, keepAwake: KeepAwakeStore? = nil, tips: TipsStore? = nil,
-                geometry: IslandDisplayGeometryStore = IslandDisplayGeometryStore()) {
+                claude: ClaudeStore? = nil, quickAdd: QuickAddStore? = nil, timersCard: IslandCard? = nil, geometry: IslandDisplayGeometryStore = IslandDisplayGeometryStore()) {
         self.tips = tips
+        self.claude = claude
+        self.quickAdd = quickAdd
+        self.timersCard = timersCard
         self.calendar = calendar
         self.timer = timer
         self.keepAwake = keepAwake
@@ -54,9 +63,16 @@ public struct IslandRootView: View {
         let marks = surface == .slim
             ? IslandSides.slimMarks(timer: timer, calendar: calendar, keepAwake: keepAwake?.isOn ?? false) : .none
         let slimParts = IslandMetrics.SlimParts(line: coordinator.slimCarriesMusic, dot: marks.left, bar: marks.right != nil)
-        let size = IslandMetrics.size(for: surface, appearance: appearance, agendaRows: calendar?.agenda.count ?? 0,
-                                      timerRows: min(timer?.items.count ?? 0, 2), slim: slimParts, geometry: geometry)
-        let sides = IslandSides.current(surface: surface, timer: timer, calendar: calendar, keepAwake: keepAwake?.isOn ?? false,
+        let size = IslandMetrics.size(for: surface, appearance: appearance, slim: slimParts, geometry: geometry,
+                                      quickAddHeight: quickAdd?.isOpen == true ? quickAdd?.formHeight : nil,
+                                      calendarNewLayout: settings.calendarNewLayout)
+        let band = IslandMetrics.cameraBand(for: surface, appearance: appearance, geometry: geometry)
+        // Keep awake beside music in the wings: the cup takes the right wing instead of a bubble over the menu bar
+        // (your pick, 2026-12-10, from your recording at 0:38).
+        let cupInWing = keepAwake?.isOn == true && surface == .compact(.keptMusic)
+            && IslandMetrics.wings(appearance: appearance, geometry: geometry) != nil
+        let sides = IslandSides.current(surface: surface, timer: timer, calendar: calendar,
+                                        keepAwake: keepAwake?.isOn == true && !cupInWing,
                                         hiding: coordinator.hiddenBubbles)
 
         ZStack(alignment: .top) {
@@ -66,10 +82,18 @@ public struct IslandRootView: View {
             if surface != .hidden {
                 // One view for every visible state, so the shape morphs between them instead of popping:
                 // slim line ↔ pill ↔ HUD ↔ open island.
+                // Notch look on a notched display: the content sits under the camera band at the shape's top.
                 content(for: surface, appearance: appearance, geometry: geometry)
-                    .frame(width: size.width, height: size.height)
+                    .environment(\.islandWings, IslandMetrics.isWinged(surface)
+                        ? IslandMetrics.wings(appearance: appearance, geometry: geometry).map { IslandWings(notch: $0.notch, wing: $0.wing) }
+                        : nil)
+                    .environment(\.islandUnderNotch, band > 0)
+                    .environment(\.islandWingKeepAwake, cupInWing ? keepAwake : nil)
+                    .frame(width: size.width, height: size.height - band)
                     .overlay(alignment: .top) { hudBanner(on: surface, appearance: appearance) }
                     .overlay(alignment: .top) { glanceBanner(on: surface, appearance: appearance) }
+                    .padding(.top, band)
+                    .overlay(alignment: .top) { splitTabs(on: surface, band: band, appearance: appearance, geometry: geometry) }
                     .islandSurface(appearance, for: surface, geometry: geometry)
                     .contextMenu {
                         if showsLyricsTiming(on: surface) {
@@ -115,7 +139,7 @@ public struct IslandRootView: View {
                     // A tip peeks out from under the open island, when there's room for it in the window.
                     .overlay(alignment: .bottom) {
                         if let tip = tips?.current, surface.isExpanded,
-                           IslandMetrics.topGap(for: surface, appearance: appearance) + size.height + TipBubble.room
+                           IslandMetrics.topGap(for: surface, appearance: appearance, geometry: geometry) + size.height + TipBubble.room
                             <= IslandMetrics.panelSize.height {
                             TipBubble(tip: tip)
                                 .offset(y: TipBubble.height + 8)  // just under the island's bottom edge
@@ -123,13 +147,15 @@ public struct IslandRootView: View {
                                             : .opacity.combined(with: .offset(y: -14)).combined(with: .scale(scale: 0.9, anchor: .top)))
                         }
                     }
-                    .padding(.top, IslandMetrics.topGap(for: surface, appearance: appearance))
+                    .padding(.top, IslandMetrics.topGap(for: surface, appearance: appearance, geometry: geometry))
                     .transition(reduceMotion ? .opacity : .scale(scale: 0.9, anchor: .top).combined(with: .opacity))
             }
         }
         .frame(width: IslandMetrics.panelSize.width, height: IslandMetrics.panelSize.height, alignment: .top)
-        // One spring for every change: slim ↔ compact ↔ expanded morph, appear, disappear (PRD §7.1).
-        .animation(reduceMotion ? .easeInOut(duration: 0.2) : .spring(duration: 0.35, bounce: 0.15), value: surface)
+        // Springs for every change (your pick, 2026-12-10): opening (or a notice growing) overshoots a little and
+        // settles (response 0.4, damping 0.82); closing back into the wings doesn't bounce (0.32, 1.0). Springs pick up
+        // from wherever the shape is, so a change mid-way turns around smoothly. Reduce Motion: a plain fade.
+        .animation(reduceMotion ? .easeInOut(duration: 0.2) : Self.motion(to: surface), value: surface)
         .animation(.easeInOut(duration: 0.2), value: hud.showing)
         .animation(.easeInOut(duration: 0.2), value: coordinator.banner)
         .animation(reduceMotion ? .easeInOut(duration: 0.2) : .spring(duration: 0.4, bounce: 0.2), value: tips?.current)
@@ -152,6 +178,8 @@ public struct IslandRootView: View {
         .animation(reduceMotion ? .easeInOut(duration: 0.2) : .spring(duration: 0.45, bounce: 0.25), value: sides)
         .environment(outputs)
         .environment(tips)
+        // Settings → General → Clock changed: every time on the island redraws with it (rare, so a full redraw is fine).
+        .id(settings.clockFormat)
     }
 
     @ViewBuilder
@@ -186,6 +214,8 @@ public struct IslandRootView: View {
             if let timer { TimerNoticeView(timer: timer).transition(contentTransition) }
         case .compact(.timerDone):
             if let timer { TimerDoneView(timer: timer).transition(contentTransition) }
+        case .compact(.claude):
+            if let claude { ClaudeNoticeView(store: claude).transition(contentTransition) }
         case .compact(.headphones):
             if let headphones {
                 HeadphonesNoticeView(store: headphones).transition(shrinkAwayTransition)
@@ -206,11 +236,21 @@ public struct IslandRootView: View {
         case .expanded(let page):
             // One open island with tabs: the tab row stays put while the page under it changes.
             VStack(spacing: 0) {
-                // The coffee opens keep-awake's lengths (your fix round, 2026-09-30); the app shows the menu.
-                TabBar(selected: page, onSelect: coordinator.showPage, keepAwake: keepAwake?.isOn,
-                       keepAwakeHelp: keepAwake?.status ?? "", onKeepAwake: actions.keepAwakeMenu)
-                    .padding(.top, 6)
-                    .frame(height: IslandMetrics.tabBarHeight, alignment: .top)
+                // Under a notch the tabs sit beside the camera instead (`splitTabs`), so the page starts at the top.
+                if IslandMetrics.tabRow(appearance: appearance, geometry: geometry) > 0 {
+                    tabBar(page: page, splitGap: nil)
+                        .padding(.top, 6)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: IslandMetrics.tabBarHeight, alignment: .top)
+                        // Calendar v2: the time and + / ⚙ in the row's corners, beside the tabs.
+                        .overlay(alignment: .top) {
+                            if page == .calendar, settings.calendarNewLayout {
+                                CalendarCorners(actions: actions, showsQuickAdd: settings.quickAdd, quickAdd: quickAdd)
+                                    .padding(.top, CalendarCorners.top)
+                                    .transition(.opacity)
+                            }
+                        }
+                }
                 ZStack {
                     switch page {
                     case .music:
@@ -225,15 +265,60 @@ public struct IslandRootView: View {
                             MusicEmptyView().transition(contentTransition)
                         }
                     case .timers:
-                        if let timer { TimersTabView(timer: timer).transition(contentTransition) }
+                        if let timersCard, timersCard.isShowing() {
+                            timersCard.content()
+                                .contentShape(Rectangle())
+                                .simultaneousGesture(TapGesture().onEnded { timersCard.onClick() })
+                                .transition(contentTransition)
+                        } else if let timer {
+                            // A fresh tab for each look (your report 2026-11-26): switching to Liquid Glass with the
+                            // island open left the ruler's scroll 94–230 pt off; a new ruler lands exactly in every look.
+                            TimersTabView(timer: timer).id(appearance).transition(contentTransition)
+                        }
                     case .calendar:
-                        CalendarTabView(actions: actions, calendar: calendar, showsEvent: settings.calendarEnabled)
+                        CalendarTabView(actions: actions, calendar: calendar, showsEvent: settings.calendarEnabled,
+                                        showsQuickAdd: settings.quickAdd, quickAdd: quickAdd,
+                                        newLayout: settings.calendarNewLayout)
+                            // A list starts at the top; the rest of the one height stays empty under it.
+                            .frame(maxHeight: .infinity, alignment: .top)
                             .transition(contentTransition)
                     }
                 }
-                .frame(maxHeight: .infinity)
+                // Under a notch every page starts at the same line, 8 pt under the camera row (each page adds its 8).
+                .frame(maxHeight: .infinity, alignment: IslandMetrics.cameraBand(for: surface, appearance: appearance, geometry: geometry) > 0 ? .top : .center)
             }
             .transition(contentTransition)
+        }
+    }
+
+    /// The coffee opens keep-awake's lengths (your fix round, 2026-09-30); the app shows the menu.
+    private func tabBar(page: ExpandedPage, splitGap: CGFloat?) -> some View {
+        TabBar(selected: page, onSelect: coordinator.showPage, keepAwake: keepAwake?.isOn,
+               keepAwakeHelp: keepAwake?.status ?? "", onKeepAwake: actions.keepAwakeMenu,
+               compact: settings.calendarNewLayout, splitGap: splitGap)
+    }
+
+    /// Layout A (your pick, 2026-12-10): under a notch the open island's tabs sit in the row beside the camera, two
+    /// each side, where nothing else can go; the page below gets that height back.
+    @ViewBuilder
+    private func splitTabs(on surface: IslandSurface, band: CGFloat, appearance: IslandAppearance,
+                           geometry: IslandDisplayGeometry) -> some View {
+        if case .expanded(let page) = surface, band > 0,
+           let wings = IslandMetrics.wings(appearance: appearance, geometry: geometry) {
+            tabBar(page: page, splitGap: wings.notch)
+                .frame(height: band)
+                .transition(contentTransition)
+        }
+    }
+
+    /// Growing (open island, a notice, the HUD) springs with a small overshoot; shrinking back to rest doesn't.
+    static func motion(to surface: IslandSurface) -> Animation {
+        switch surface {
+        case .expanded, .compact(.hud), .compact(.calendar), .compact(.timerNotice), .compact(.timerDone),
+             .compact(.claude), .compact(.headphones), .compact(.battery), .compact(.nowPlaying):
+            .spring(response: 0.4, dampingFraction: 0.82)
+        case .hidden, .slim, .compact(.keptMusic), .compact(.timer), .compact(.keepAwake), .compact(.resting):
+            .spring(response: 0.32, dampingFraction: 1.0)
         }
     }
 
@@ -258,8 +343,9 @@ public struct IslandRootView: View {
     private var contentTransition: AnyTransition {
         guard !reduceMotion else { return .opacity }
         return .asymmetric(
+            // Arrives once the shape has mostly landed (0.12 s into its 0.4 s spring), so text never squeezes.
             insertion: AnyTransition.opacity.combined(with: .scale(scale: 0.96, anchor: .center))
-                .animation(.easeOut(duration: 0.22).delay(0.08)),
+                .animation(.easeOut(duration: 0.18).delay(0.12)),
             removal: AnyTransition.opacity.animation(.easeIn(duration: 0.1)))
     }
 
@@ -284,7 +370,7 @@ public struct IslandRootView: View {
     private func glanceBanner(on surface: IslandSurface, appearance: IslandAppearance) -> some View {
         if surface.isExpanded, hud.showing == nil, let kind = coordinator.banner {
             glanceContent(kind)
-                .frame(width: IslandMetrics.glanceWidth - 20, height: IslandMetrics.pillSize(appearance: appearance).height)
+                .frame(width: IslandMetrics.glanceWidth - 20, height: IslandMetrics.glanceSize(appearance: appearance).height)
                 .background { bannerBase(appearance) }
                 .padding(.top, 4)
                 .transition(.move(edge: .top).combined(with: .opacity))
@@ -298,6 +384,7 @@ public struct IslandRootView: View {
         case .headphones: if let headphones { HeadphonesNoticeView(store: headphones) }
         case .calendar: if let calendar { CalendarReminderView(store: calendar, onJoin: { openURL($0) }) }
         case .timerNotice: if let timer { TimerNoticeView(timer: timer) }
+        case .claude: if let claude { ClaudeNoticeView(store: claude) }
         case .timerDone:
             if let timer {
                 // Ends while the island is open: the banner stays until you click it. Its buttons are live here.

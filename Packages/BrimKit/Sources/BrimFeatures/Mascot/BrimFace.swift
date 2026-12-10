@@ -138,11 +138,15 @@ public struct LiveBrimFace: View {
 struct RestingBrimView: View {
     let awake: Bool
     let appearance: IslandAppearance
+    @Environment(\.islandWings) private var wings
 
     var body: some View {
         let height = IslandMetrics.pillSize(appearance: appearance).height
+        let eye = CGSize(width: height * 0.25, height: height * 0.31)
+        // Notched Notch look: one eye in each wing, the camera between them (your pick, 2026-12-10).
+        let spacing = wings.map { $0.notch + $0.wing - eye.width } ?? height * 0.22
         BrimFace(mood: awake ? .awake : .asleep, gaze: awake ? CGSize(width: 0, height: 0.8) : .zero,
-                 eye: CGSize(width: height * 0.25, height: height * 0.31), spacing: height * 0.22)
+                 eye: eye, spacing: spacing)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .accessibilityElement()
             .accessibilityLabel("Brim, resting. Point at the top of the screen to open it.")

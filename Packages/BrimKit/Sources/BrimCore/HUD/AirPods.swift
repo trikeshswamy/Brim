@@ -35,6 +35,8 @@ public struct HeadphonesBattery: Equatable, Sendable {
         if name.localizedCaseInsensitiveContains("max") { return "airpodsmax" }
         if name.localizedCaseInsensitiveContains("pro") { return "airpodspro" }
         if name.localizedCaseInsensitiveContains("airpods") { return "airpods" }
+        if AudioOutput.bluetoothKind(name: name, minor: nil) == .earbuds { return "earbuds" }  // Nord Buds, Galaxy Buds…
+        if AudioOutput.bluetoothKind(name: name, minor: nil) == .headphones { return "headphones" }
         // No name: earbuds (left/right or a case) look like AirPods; one-piece ones like headphones.
         return left != nil || right != nil || caseLevel != nil ? "airpods" : "headphones"
     }
@@ -83,7 +85,12 @@ public struct ConnectionDeduper: Sendable {
 /// announced a connection every 3–15 minutes, even at night, while staying connected: 88 connections against 4
 /// disconnections, 93 notices in 1.5 days).
 public enum HeadphonesNoticeRules {
-    public static let quietPeriod: TimeInterval = 30 * 60
+    /// 20 s (your ask, 2026-11-26: "why doesn't it show every time I connect"; was 30 min): every real connect
+    /// shows. Only a device that drops and comes back within seconds (Bluetooth hiccups) stays quiet.
+    public static let quietPeriod: TimeInterval = 20
+
+    /// How long a new connection's notice waits for the battery level, so the ring shows with it (2026-11-27).
+    public static let levelsWait: Double = 2
 
     /// Whether a connection or disconnection shows, given when the same device last showed a notice.
     public static func shows(after lastShown: Date?, at now: Date) -> Bool {

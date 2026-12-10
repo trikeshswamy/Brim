@@ -48,7 +48,9 @@ public final class IOKitBatteryService: BatteryService {
                 isCharged: description[kIOPSIsChargedKey] as? Bool ?? false,
                 current: (description[kIOPSCurrentCapacityKey] as? NSNumber)?.doubleValue ?? 0,
                 max: (description[kIOPSMaxCapacityKey] as? NSNumber)?.doubleValue ?? 100,
-                lowPowerMode: ProcessInfo.processInfo.isLowPowerModeEnabled)
+                lowPowerMode: ProcessInfo.processInfo.isLowPowerModeEnabled,
+                timeToFull: (description[kIOPSTimeToFullChargeKey] as? NSNumber)?.intValue,
+                timeToEmpty: (description[kIOPSTimeToEmptyKey] as? NSNumber)?.intValue)
         }
         return nil
     }

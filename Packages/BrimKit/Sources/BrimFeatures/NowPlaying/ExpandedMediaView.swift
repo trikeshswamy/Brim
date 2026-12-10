@@ -18,6 +18,7 @@ struct ExpandedMediaView: View {
     @Environment(AudioOutputsStore.self) private var outputs: AudioOutputsStore?
     @Environment(TipsStore.self) private var tips: TipsStore?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.islandUnderNotch) private var underNotch
 
     var body: some View {
         ZStack {
@@ -97,11 +98,12 @@ struct ExpandedMediaView: View {
                     // In the bottom padding, under the row: which pair shows, and a click to switch (the click path
                     // every gesture needs, docs/05-interaction-model.md).
                     SidePageDots(selected: settings.sideButtons, position: paging.position) { switchSides(to: $0) }
-                        .offset(y: 14)
+                        .offset(y: 12)
                 }
             }
         }
-        .padding(16)
+        .padding(14)  // 14 (was 16): fits the tab's one height, 2026-11-24
+        .padding(.top, underNotch ? IslandMetrics.notchPageTop - 14 : 0)  // under a notch: 8 pt under the camera row
     }
 
     /// The other pair of buttons beside the controls (your pick, 2026-10-05). It's the setting in Settings → Media &

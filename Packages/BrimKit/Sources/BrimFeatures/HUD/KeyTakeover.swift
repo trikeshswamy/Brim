@@ -61,6 +61,12 @@ public final class KeyTakeover {
     /// `true`: Brim handled the key, macOS must not see it. `false`: macOS gets it.
     func handle(_ press: MediaKeyPress) -> Bool {
         guard press.isDown else { return heldKeys.remove(press.key) != nil }
+        // ⌘ + Brightness Down (display mirroring), ⌃ + brightness (an external display): macOS's own. Not recorded
+        // in heldKeys, so the release goes to macOS too.
+        guard !press.isMacOSShortcut else {
+            Log.app.info("Key \(String(describing: press.key), privacy: .public): macOS shortcut, left to macOS")
+            return false
+        }
         guard !passThrough, apply(press) else {
             Log.app.info("Key \(String(describing: press.key), privacy: .public): left to macOS")
             return false

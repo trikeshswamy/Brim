@@ -7,6 +7,7 @@ struct SettingsSearchTests {
         #expect(SettingsSearch.results(for: "Slim").map(\.title) == ["Show it as", "In full-screen apps"])
         #expect(SettingsSearch.results(for: "movie").map(\.title) == ["In full-screen apps"])
         #expect(SettingsSearch.results(for: "volume").first?.page == .hud)
+        #expect(SettingsSearch.results(for: "beta").map(\.title) == ["Get beta updates"])
     }
 
     @Test func titleMatchesComeFirstAndEveryWordMustMatch() {

@@ -3,14 +3,22 @@ import BrimCore
 
 private let timerOrange = Color.orange
 
+extension TimerKind {
+    /// Focus is warm, Break is cool (your pick, 2026-11-24): the ruler, Start, the length, Focus | Break and each
+    /// running timer's ring take its colour, and switching fades between them in 0.2 s.
+    var tint: Color { self == .focus ? .orange : .teal }
+}
+
 /// The Timers tab (decision 7, your references, 2026-09-30): Focus | Break, a ruler to pick any length (scroll
 /// with two fingers, or click a tick), Start and the length in big numbers, then every running timer.
 /// Everything here updates only while the tab is on screen.
 struct TimersTabView: View {
     @Bindable var timer: TimerStore
+    @Environment(\.islandUnderNotch) private var underNotch
 
     var body: some View {
-        VStack(spacing: 8) {
+        // Tighter (4/4/6, was 8/10/12) so one running timer fits the tab's one height (2026-11-24).
+        VStack(spacing: 4) {
             ZStack {
                 ModeSwitch(mode: $timer.mode)
                 if let history = timer.history {
@@ -21,15 +29,17 @@ struct TimersTabView: View {
                     .padding(.trailing, 18)
                 }
             }
-            RulerPicker(minutes: $timer.pickedMinutes)
+            .animation(Self.modeFade, value: timer.mode)
+            // No tab-wide fade here: the ruler scrolls to 25 or 5 with its own spring only (it fades its colours itself).
+            RulerPicker(minutes: $timer.pickedMinutes, tint: timer.mode.tint)
             HStack {
                 Button(action: timer.startPicked) {
                     Text("Start")
                         .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(timerOrange)
+                        .foregroundStyle(timer.mode.tint)
                         .padding(.horizontal, 16)
                         .frame(height: 30)
-                        .background(timerOrange.opacity(0.2), in: Capsule())
+                        .background(timer.mode.tint.opacity(0.2), in: Capsule())
                         .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
@@ -42,17 +52,23 @@ struct TimersTabView: View {
                 Spacer()
                 Text(TimerRules.clock(TimeInterval(timer.pickedMinutes * 60)))
                     .font(.system(size: 28, weight: .semibold).monospacedDigit())
-                    .foregroundStyle(timerOrange)
+                    .foregroundStyle(timer.mode.tint)
                     .contentTransition(.numericText())
             }
             .padding(.horizontal, 18)
+            .animation(Self.modeFade, value: timer.mode)
             if !timer.items.isEmpty {
                 TimerList(timer: timer)
             }
         }
-        .padding(.top, 10)
-        .padding(.bottom, 12)
+        .padding(.top, underNotch ? IslandMetrics.notchPageTop : 4)  // under a notch: 8 pt under the camera row
+        .padding(.bottom, 6)
     }
+
+    /// Focus ↔ Break: the colours fade in 0.2 s. Only on the switch row and the Start row, never the whole tab: a
+    /// tab-wide fade also caught the ruler's scroll from 25 to 5, so two animations drove one scroll and it lagged
+    /// (your report, 2026-11-25).
+    static let modeFade = Animation.easeInOut(duration: 0.2)
 }
 
 /// "For: Brim ▾" (feature 3, your pick): the next Focus timer's label, from the list you keep in Settings → Timers.
@@ -224,7 +240,7 @@ private struct FocusTodayDetails: View {
                         .foregroundStyle(.secondary)
                         .monospacedDigit()
                 }
-                Text("\(session.start.formatted(date: .omitted, time: .shortened))–\(session.end.formatted(date: .omitted, time: .shortened)) · \(session.finished ? "Finished" : "Stopped")")
+                Text("\(Clock.time(session.start))–\(Clock.time(session.end)) · \(session.finished ? "Finished" : "Stopped")")
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
                 // Your note from when it ended (your ask, 2026-11-16).
@@ -252,10 +268,10 @@ private struct ModeSwitch: View {
                 Button { mode = kind } label: {
                     Text(kind.title)
                         .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(kind == mode ? timerOrange : Color.secondary)
+                        .foregroundStyle(kind == mode ? kind.tint : Color.secondary)
                         .padding(.horizontal, 12)
                         .frame(height: 20)
-                        .background(kind == mode ? timerOrange.opacity(0.2) : .clear, in: Capsule())
+                        .background(kind == mode ? kind.tint.opacity(0.2) : .clear, in: Capsule())
                         .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
@@ -267,9 +283,12 @@ private struct ModeSwitch: View {
 }
 
 /// A ruler of whole minutes, 1 to 180, under a fixed pointer. A native scroll view does the scrolling and
-/// snapping (trackpad momentum included); only the ticks on screen exist (a lazy stack).
+/// snapping (trackpad momentum included). All 180 ticks exist (a plain stack, not a lazy one): a lazy stack guessed
+/// where an undrawn tick sat from an average that included the 165 pt end spacer, so Focus ↔ Break landed 3–7 ticks
+/// off the pointer (your screenshots, 2026-11-25).
 struct RulerPicker: View {
     @Binding var minutes: Int
+    var tint: Color = timerOrange
     @Environment(\.offscreenRender) private var offscreenRender
     @State private var position: Int?
     private static let range = 1...180
@@ -286,27 +305,40 @@ struct RulerPicker: View {
                         // exactly when the scroll offset is a whole number of ticks (`TickSnap`), whatever the width.
                         let side = max(0, proxy.size.width / 2 - Self.tickWidth / 2)
                         ScrollView(.horizontal, showsIndicators: false) {
-                            LazyHStack(spacing: 0) {
+                            HStack(spacing: 0) {
                                 Color.clear.frame(width: side)
+                                // 180 plain slots the scroll lands on and you click; they never redraw. The ticks are
+                                // one drawing behind them (your report 2026-11-26: Break lagged ~70–115 ms before the
+                                // ruler moved, while 180 tick views redrew their colour).
                                 ForEach(Self.range, id: \.self) { minute in
-                                    Tick(minute: minute, lit: minute <= minutes, selected: minute == minutes)
-                                        .frame(width: Self.tickWidth)
-                                        .contentShape(Rectangle())
-                                        .onTapGesture { withAnimation(.snappy) { minutes = minute } }
-                                        .id(minute)
+                                    slot(minute)
                                 }
                                 Color.clear.frame(width: side)
                             }
                             .scrollTargetLayout()
+                            .background(alignment: .leading) {
+                                // Focus ↔ Break: the old colour's drawing fades out over the new one (two drawings,
+                                // not 180 views), so the colour still fades as you picked.
+                                TickStrip(minutes: minutes, tint: tint, count: Self.range.count, tickWidth: Self.tickWidth)
+                                    .id(tint)
+                                    .transition(.opacity.animation(TimersTabView.modeFade))
+                                    .padding(.leading, side)
+                            }
                         }
                         .scrollTargetBehavior(TickSnap(tickWidth: Self.tickWidth))
                         .scrollPosition(id: $position, anchor: .center)
                     }
                     .onAppear { position = minutes }
                     .onChange(of: position) { _, new in
+                        #if DEBUG
+                        if RulerProbe.enabled { Log.island.notice("Ruler probe: position \(new ?? -1, privacy: .public) (length \(minutes, privacy: .public))") }
+                        #endif
                         if let new, new != minutes { minutes = new }
                     }
                     .onChange(of: minutes) { _, new in
+                        #if DEBUG
+                        if RulerProbe.enabled { Log.island.notice("Ruler probe: length \(new, privacy: .public)") }
+                        #endif
                         if position != new { withAnimation(.snappy) { position = new } }
                     }
                 }
@@ -329,11 +361,35 @@ struct RulerPicker: View {
         }
     }
 
+    /// One minute's place on the ruler: what the scroll snaps to and a click picks.
+    @ViewBuilder
+    private func slot(_ minute: Int) -> some View {
+        let base = Color.clear
+            .frame(width: Self.tickWidth, height: 36)
+            .contentShape(Rectangle())
+            .onTapGesture { withAnimation(.snappy) { minutes = minute } }
+            .id(minute)
+        #if DEBUG
+        if RulerProbe.enabled {
+            base.onGeometryChange(for: CGFloat.self, of: { $0.frame(in: .global).midX }) { x in
+                guard minute == minutes else { return }
+                RulerProbe.tick = (minute, x)
+                RulerProbe.report()
+            }
+        } else {
+            base
+        }
+        #else
+        base
+        #endif
+    }
+
     @ViewBuilder
     private var pointer: some View {
         let triangle = Image(systemName: "arrowtriangle.up.fill")
             .font(.system(size: 8))
-            .foregroundStyle(timerOrange)
+            .foregroundStyle(tint)
+            .animation(TimersTabView.modeFade, value: tint)
         #if DEBUG
         if RulerProbe.enabled {
             triangle.onGeometryChange(for: CGFloat.self, of: { $0.frame(in: .global).midX }) { x in
@@ -351,7 +407,7 @@ struct RulerPicker: View {
     private var staticRuler: some View {
         HStack(spacing: 0) {
             ForEach(max(1, minutes - 18)...min(180, minutes + 18), id: \.self) { minute in
-                Tick(minute: minute, lit: minute <= minutes, selected: minute == minutes).frame(width: Self.tickWidth)
+                Tick(minute: minute, lit: minute <= minutes, selected: minute == minutes, tint: tint).frame(width: Self.tickWidth)
             }
         }
         .frame(maxWidth: .infinity)
@@ -388,10 +444,43 @@ enum RulerProbe {
 }
 #endif
 
+/// The ruler's ticks and labels as one drawing, the same look as `Tick` (a label over a capsule, centred in 36 pt):
+/// a length change redraws one view, not 180.
+private struct TickStrip: View {
+    let minutes: Int
+    let tint: Color
+    let count: Int
+    let tickWidth: CGFloat
+
+    var body: some View {
+        Canvas { context, _ in
+            for minute in 1...count {
+                let long = minute % 5 == 0
+                let height: CGFloat = long ? 20 : 14
+                let top = (36 - (12 + 3 + height)) / 2
+                let x = (CGFloat(minute) - 0.5) * tickWidth
+                let selected = minute == minutes
+                if long {
+                    let label = Text(TimerRules.rulerLabel(minutes: minute))
+                        .font(.system(size: 10, weight: selected ? .bold : .semibold).monospacedDigit())
+                        .foregroundStyle(selected ? Color.primary : tint.opacity(0.8))
+                    context.draw(label, at: CGPoint(x: x, y: top + 6), anchor: .center)
+                }
+                let capsule = Path(roundedRect: CGRect(x: x - 1, y: top + 15, width: 2, height: height), cornerRadius: 1)
+                context.fill(capsule, with: .color(minute <= minutes ? tint : tint.opacity(0.35)))
+            }
+        }
+        .frame(width: CGFloat(count) * tickWidth, height: 36)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
 private struct Tick: View {
     let minute: Int
     let lit: Bool
     let selected: Bool
+    let tint: Color
 
     var body: some View {
         #if DEBUG
@@ -413,26 +502,27 @@ private struct Tick: View {
         VStack(spacing: 3) {
             Text(minute % 5 == 0 ? TimerRules.rulerLabel(minutes: minute) : " ")
                 .font(.system(size: 10, weight: selected ? .bold : .semibold).monospacedDigit())
-                .foregroundStyle(selected ? Color.primary : timerOrange.opacity(0.8))
+                .foregroundStyle(selected ? Color.primary : tint.opacity(0.8))
                 .fixedSize()
                 .frame(width: 10, height: 12)
             Capsule()
-                .fill(lit ? timerOrange : timerOrange.opacity(0.35))
+                .fill(lit ? tint : tint.opacity(0.35))
                 .frame(width: 2, height: minute % 5 == 0 ? 20 : 14)
         }
     }
 }
 
-/// The running timers, in the order you started them. Two show at once; more scroll.
+/// The running timers, in the order you started them. One shows with the next peeking under it; more scroll
+/// (2026-11-23: the tab's one height fits one row).
 private struct TimerList: View {
     let timer: TimerStore
     @Environment(\.offscreenRender) private var offscreenRender
 
     var body: some View {
         Group {
-            if timer.items.count > 2 && !offscreenRender {
+            if timer.items.count > 1 && !offscreenRender {
                 ScrollView(.vertical, showsIndicators: false) { rows }
-                    .frame(height: 64)
+                    .frame(height: 38)
             } else {
                 rows
             }
@@ -459,10 +549,10 @@ private struct TimerListRow: View {
         TimelineView(.periodic(from: .now, by: 1)) { context in
             HStack(spacing: 8) {
                 ZStack {
-                    Circle().stroke(timerOrange.opacity(0.25), lineWidth: 2.5)
+                    Circle().stroke(item.kind.tint.opacity(0.25), lineWidth: 2.5)
                     Circle()
                         .trim(from: 0, to: item.state.share(at: context.date))
-                        .stroke(timerOrange, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+                        .stroke(item.kind.tint, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
                         .rotationEffect(.degrees(-90))
                 }
                 .frame(width: 16, height: 16)
@@ -471,7 +561,7 @@ private struct TimerListRow: View {
                 Spacer()
                 Text(TimerRules.clock(item.state.remaining(at: context.date)))
                     .font(.system(size: 13, weight: .semibold).monospacedDigit())
-                    .foregroundStyle(timerOrange)
+                    .foregroundStyle(item.kind.tint)
                     .opacity(item.state.isPaused ? 0.5 : 1)
                 Button {
                     if item.state.isPaused { timer.resume(item.id) } else { timer.pause(item.id) }

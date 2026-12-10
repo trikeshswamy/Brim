@@ -136,13 +136,19 @@ struct LyricLines: View {
                             .jumps(to: nextTime, onSeek)
                     }
                 }
-                currentLine(lineLimit: 3)
+                // Longer still (your pick, 2026-12-10: it ended in "…"): the whole line drops a size until it fits,
+                // 15 → 13.5 → 12 pt (80%), then "…" only past that. Real sizes, not a SwiftUI scale-down: the sweep's
+                // AppKit layer draws at the size it's given, so a scaled line would sweep out of step.
+                currentLine(lineLimit: nil)
+                currentLine(lineLimit: nil, size: 13.5)
+                currentLine(lineLimit: nil, size: 12)
+                currentLine(lineLimit: 3, size: 12)
             }
         }
     }
 
-    private func currentLine(lineLimit: Int?) -> some View {
-        SweepLine(text: current, size: 15, weight: .bold, lineLimit: lineLimit, dim: 0.5, clock: clock)
+    private func currentLine(lineLimit: Int?, size: CGFloat = 15) -> some View {
+        SweepLine(text: current, size: size, weight: .bold, lineLimit: lineLimit, dim: 0.5, clock: clock)
             .jumps(to: currentTime, onSeek)
     }
 }

@@ -165,7 +165,23 @@ public final class CoreAudioVolumeService: VolumeService {
         address = Self.address(kAudioDevicePropertyModelUID)
         let modelUID = AudioObjectGetPropertyData(device, &address, 0, nil, &size, &model) == noErr
             ? model?.takeRetainedValue() as String? : nil
-        return AudioOutputKind.from(transport: code, modelUID: modelUID)
+        return AudioOutputKind.from(transport: code, modelUID: modelUID, name: displayName(of: device)) {
+            // The Bluetooth class only when the name doesn't say; once per device (it asks IOBluetooth).
+            if let known = minorClasses[device] { return known }
+            let minor = deviceUID(of: device).flatMap { BluetoothNames.minorClass(address: String($0.prefix(17))) }
+            minorClasses[device] = minor
+            return minor
+        }
+    }
+
+    private static var minorClasses: [AudioObjectID: Int?] = [:]
+
+    private static func deviceUID(of device: AudioObjectID) -> String? {
+        var address = address(kAudioDevicePropertyDeviceUID)
+        var uid: Unmanaged<CFString>?
+        var size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+        guard AudioObjectGetPropertyData(device, &address, 0, nil, &size, &uid) == noErr, let uid else { return nil }
+        return uid.takeRetainedValue() as String
     }
 
     /// The device's name, or `nil` for the built-in speakers.

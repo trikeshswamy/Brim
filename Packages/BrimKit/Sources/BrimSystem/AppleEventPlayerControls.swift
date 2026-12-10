@@ -143,7 +143,7 @@ public actor AppleEventPlayerControls: PlayerControlsService, QueueService, Hist
         guard let id = Self.eventID(for: command) else { return false }
         let event = NSAppleEventDescriptor.appleEvent(withEventClass: Self.code(player == .spotify ? "spfy" : "hook"),
                                                       eventID: Self.code(id),
-                                                      targetDescriptor: NSAppleEventDescriptor(bundleIdentifier: player.rawValue),
+                                                      targetDescriptor: Self.target(player),
                                                       returnID: AEReturnID(kAutoGenerateReturnID),
                                                       transactionID: AETransactionID(kAnyTransactionID))
         do {
@@ -298,7 +298,7 @@ public actor AppleEventPlayerControls: PlayerControlsService, QueueService, Hist
         case .spotify:
             guard let id = entry.songID, PlayHistoryRules.isValidSongID(id, for: .spotify) else { return false }
             let event = NSAppleEventDescriptor.appleEvent(withEventClass: Self.code("spfy"), eventID: Self.code("PCtx"),
-                                                          targetDescriptor: NSAppleEventDescriptor(bundleIdentifier: player.rawValue),
+                                                          targetDescriptor: Self.target(player),
                                                           returnID: AEReturnID(kAutoGenerateReturnID),
                                                           transactionID: AETransactionID(kAnyTransactionID))
             event.setParam(NSAppleEventDescriptor(string: id), forKeyword: Self.code("----"))
@@ -419,9 +419,20 @@ public actor AppleEventPlayerControls: PlayerControlsService, QueueService, Hist
         return (error as NSError).code == Int(errAETimeout)
     }
 
+    /// The running app by its process, not by its bundle ID (found 2026-11-27): addressed by bundle ID, Spotify never
+    /// answers (-1712 after 2 s, every time, from Brim or a test script); by process it answers in 0.07 s. That's why
+    /// ⌃ + volume, and Spotify's scripting since 1.3.3, seemed dead. The bundle ID only if it isn't running (then
+    /// nothing is sent anyway: see `isRunning`).
+    private static func target(_ player: ScriptablePlayer) -> NSAppleEventDescriptor {
+        if let app = NSRunningApplication.runningApplications(withBundleIdentifier: player.rawValue).first {
+            return NSAppleEventDescriptor(processIdentifier: app.processIdentifier)
+        }
+        return NSAppleEventDescriptor(bundleIdentifier: player.rawValue)
+    }
+
     private static func event(_ id: String, to player: ScriptablePlayer) -> NSAppleEventDescriptor {
         NSAppleEventDescriptor.appleEvent(withEventClass: code("core"), eventID: code(id),
-                                          targetDescriptor: NSAppleEventDescriptor(bundleIdentifier: player.rawValue),
+                                          targetDescriptor: Self.target(player),
                                           returnID: AEReturnID(kAutoGenerateReturnID),
                                           transactionID: AETransactionID(kAnyTransactionID))
     }

@@ -10,6 +10,8 @@ struct IslandSurfaceStyle: ViewModifier {
     let shoulder: CGFloat
     /// Black only: 0 hangs from the edge (flat top); half the height floats as a capsule (the HUD).
     var topRadius: CGFloat = 0
+    /// Black only: a notice's soft rim in its colour (your pick, 2026-12-10), and which notice it is, so each new one pulses.
+    var glow: (color: Color, key: String)?
 
     func body(content: Content) -> some View {
         switch appearance {
@@ -35,6 +37,9 @@ struct IslandSurfaceStyle: ViewModifier {
                 .background(Color.black, in: shape)
                 .clipShape(shape)
                 .contentShape(shape)
+                .background {
+                    if let glow { NoticeGlow(shape: shape, color: glow.color).id(glow.key) }
+                }
         }
     }
 }
@@ -45,9 +50,46 @@ extension View {
         modifier(IslandSurfaceStyle(
             appearance: appearance,
             cornerRadius: IslandMetrics.cornerRadius(for: surface, appearance: appearance, geometry: geometry),
-            shoulder: IslandMetrics.notchShoulder(for: surface, geometry: geometry),
-            topRadius: IslandMetrics.notchTopRadius(for: surface, appearance: appearance, geometry: geometry)
+            shoulder: IslandMetrics.notchShoulder(for: surface, appearance: appearance, geometry: geometry),
+            topRadius: IslandMetrics.notchTopRadius(for: surface, appearance: appearance, geometry: geometry),
+            glow: NoticeGlow.color(for: surface).map { ($0, String(describing: surface)) }
         ))
+    }
+}
+
+/// A notice's soft rim around the notch (your pick, 2026-12-10, after the glow on macOS's HUD): it brightens once as the
+/// notice arrives (0.35 s), then settles to a faint glow until the notice folds back. Reduce Motion: just the faint glow.
+struct NoticeGlow: View {
+    let shape: NotchShape
+    let color: Color
+    @State private var lit = 0.0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        shape
+            .stroke(color, lineWidth: 3)
+            .blur(radius: 6)
+            .opacity(lit)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+            .task {
+                guard !reduceMotion else { return lit = 0.4 }
+                withAnimation(.easeOut(duration: 0.35)) { lit = 1 }
+                try? await Task.sleep(for: .milliseconds(350))
+                withAnimation(.easeInOut(duration: 0.9)) { lit = 0.4 }
+            }
+    }
+
+    /// Red for an event, orange for timers, Claude's clay for Claude, white for headphones, green for power.
+    static func color(for surface: IslandSurface) -> Color? {
+        switch surface {
+        case .compact(.calendar): .red
+        case .compact(.timerNotice), .compact(.timerDone): .orange
+        case .compact(.claude): Color(red: 0.85, green: 0.47, blue: 0.34)
+        case .compact(.headphones): .white
+        case .compact(.battery): .green
+        default: nil
+        }
     }
 }
 
@@ -79,17 +121,39 @@ nonisolated struct NotchShape: Shape {
                                           bottomTrailingRadius: bottom, topTrailingRadius: top, style: .continuous)
                 .path(in: body)
         }
-        let s = min(shoulder, rect.width / 4, rect.height / 2)
-        let r = max(0, min(bottomRadius, rect.height - s, (rect.width - 2 * s) / 2))
+        // Smooth like Apple's own corners (your ask, 2026-12-10): every bend eases in and out instead of a circle's
+        // sudden turn. Each curve starts further back along the edge (1.3 × the radius for the bottom corners,
+        // 1.25 × the width for the shoulders) and bends hardest in the middle.
+        let s = min(shoulder, rect.width / 4, rect.height / 3)
+        let drop = min(s * 1.25, rect.height / 3)                       // how far down a shoulder reaches
+        let r = max(0, min(bottomRadius, (rect.width - 2 * s) / 2, rect.height - drop))
+        let e = min(r * 1.3, (rect.width - 2 * s) / 2, rect.height - drop)  // how far a bottom corner reaches
+        let k: CGFloat = 0.72  // handle length: 0.55 would be a circle
         let left = rect.minX + s
         let right = rect.maxX - s
+        let top = rect.minY
+        let bottom = rect.maxY
         var path = Path()
-        path.move(to: CGPoint(x: rect.minX, y: rect.minY))
-        path.addQuadCurve(to: CGPoint(x: left, y: rect.minY + s), control: CGPoint(x: left, y: rect.minY))
-        path.addArc(tangent1End: CGPoint(x: left, y: rect.maxY), tangent2End: CGPoint(x: right, y: rect.maxY), radius: r)
-        path.addArc(tangent1End: CGPoint(x: right, y: rect.maxY), tangent2End: CGPoint(x: right, y: rect.minY), radius: r)
-        path.addLine(to: CGPoint(x: right, y: rect.minY + s))
-        path.addQuadCurve(to: CGPoint(x: rect.maxX, y: rect.minY), control: CGPoint(x: right, y: rect.minY))
+        path.move(to: CGPoint(x: rect.minX, y: top))
+        if s > 0 {
+            path.addCurve(to: CGPoint(x: left, y: top + drop),
+                          control1: CGPoint(x: rect.minX + k * s, y: top),
+                          control2: CGPoint(x: left, y: top + (1 - k) * drop))
+        }
+        path.addLine(to: CGPoint(x: left, y: bottom - e))
+        path.addCurve(to: CGPoint(x: left + e, y: bottom),
+                      control1: CGPoint(x: left, y: bottom - (1 - k) * e),
+                      control2: CGPoint(x: left + (1 - k) * e, y: bottom))
+        path.addLine(to: CGPoint(x: right - e, y: bottom))
+        path.addCurve(to: CGPoint(x: right, y: bottom - e),
+                      control1: CGPoint(x: right - (1 - k) * e, y: bottom),
+                      control2: CGPoint(x: right, y: bottom - (1 - k) * e))
+        path.addLine(to: CGPoint(x: right, y: top + drop))
+        if s > 0 {
+            path.addCurve(to: CGPoint(x: rect.maxX, y: top),
+                          control1: CGPoint(x: right, y: top + (1 - k) * drop),
+                          control2: CGPoint(x: rect.maxX - k * s, y: top))
+        }
         path.closeSubpath()
         return path
     }

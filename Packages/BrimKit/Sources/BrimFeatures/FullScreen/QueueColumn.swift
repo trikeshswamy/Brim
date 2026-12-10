@@ -243,6 +243,7 @@ struct QueueColumn: View {
 
     private func row(_ item: QueueItem, position: Int) -> some View {
         Button {
+            Usage.note("queue.play.fullScreen")
             Task { await queue.play(item, position: position) }
         } label: {
             HStack(spacing: 12) {

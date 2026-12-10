@@ -453,7 +453,7 @@ struct TimersTabSnapshotTests {
         timer.history = history
         timer.start(length: 25 * 60, kind: .focus)
         timer.start(length: 64 * 60 + 10, kind: .focus)
-        let size = IslandMetrics.size(for: .expanded(.timers), appearance: .black, timerRows: 2)
+        let size = IslandMetrics.size(for: .expanded(.timers), appearance: .black)
         let view = ZStack(alignment: .top) {
             Color(white: 0.13)
             VStack(spacing: 0) {
@@ -554,7 +554,7 @@ struct CalendarTabSnapshotTests {
         let calendar = CalendarStore(service: service, island: IslandCoordinator())
         calendar.remindersEnabled = false
         await calendar.setEnabled(true)
-        let size = IslandMetrics.size(for: .expanded(.calendar), appearance: .black, agendaRows: calendar.agenda.count)
+        let size = IslandMetrics.size(for: .expanded(.calendar), appearance: .black)
         let view = ZStack(alignment: .top) {
             Color(white: 0.13)
             VStack(spacing: 0) {

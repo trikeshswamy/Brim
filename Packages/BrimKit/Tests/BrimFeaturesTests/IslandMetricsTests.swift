@@ -33,16 +33,15 @@ struct IslandMetricsTests {
 
     @Test func everyGlanceHasOneSize() {
         // docs/05-interaction-model.md: one glance size, 320 × the pill's height; events only grow sideways.
-        // AirPods: 260 (your pick, 2026-10-30), still the pill's height.
-        let glances: [IslandActivity.Kind] = [.nowPlaying, .calendar, .timerNotice, .timerDone]
+        // Every notice is one size (your pick, 2026-11-23): AirPods and charging too; 48 tall (2026-11-26, was the pill's).
+        let glances: [IslandActivity.Kind] = [.nowPlaying, .calendar, .timerNotice, .timerDone, .claude, .headphones, .battery]
         for look in IslandAppearance.allCases {
-            let height = IslandMetrics.pillSize(appearance: look).height
+            let height: CGFloat = 48
             for kind in glances {
-                #expect(IslandMetrics.size(for: .compact(kind), appearance: look) == CGSize(width: 320, height: height), "\(kind)")
+                #expect(IslandMetrics.size(for: .compact(kind), appearance: look) == CGSize(width: 300, height: height), "\(kind)")
             }
-            #expect(IslandMetrics.size(for: .compact(.headphones), appearance: look) == CGSize(width: 260, height: height))
-            // The charging notice is pill-sized, like the volume HUD (your report, 2026-10-29).
-            #expect(IslandMetrics.size(for: .compact(.battery), appearance: look) == IslandMetrics.pillSize(appearance: look))
+            // Volume and brightness stay in the pill: they're a slider, not a notice.
+            #expect(IslandMetrics.size(for: .compact(.hud(.volume)), appearance: look) == IslandMetrics.pillSize(appearance: look))
         }
     }
 
@@ -60,7 +59,8 @@ struct IslandMetricsTests {
         for look in IslandAppearance.allCases {
             let pillRound: CGFloat = IslandMetrics.pillSize(appearance: look).height / 2
             #expect(IslandMetrics.cornerRadius(for: .compact(.hud(.volume)), appearance: look) == pillRound)
-            #expect(IslandMetrics.cornerRadius(for: .compact(.nowPlaying), appearance: look) == pillRound)
+            let glanceRound: CGFloat = IslandMetrics.glanceHeight / 2  // a notice is a capsule at its own 48 pt
+            #expect(IslandMetrics.cornerRadius(for: .compact(.nowPlaying), appearance: look) == glanceRound)
             #expect(IslandMetrics.cornerRadius(for: .compact(.keptMusic), appearance: look) == pillRound)
         }
     }
@@ -99,14 +99,17 @@ struct IslandMetricsTests {
     }
 
     @Test func everyTabHasTheTabRowAndFits() {
-        let music = IslandMetrics.size(for: .expanded(.music), appearance: .liquidGlass)
-        #expect(music == CGSize(width: 380, height: 198))
-        #expect(IslandMetrics.size(for: .expanded(.calendar), appearance: .liquidGlass, agendaRows: 3) == CGSize(width: 380, height: 192))
-        #expect(IslandMetrics.size(for: .expanded(.calendar), appearance: .liquidGlass, agendaRows: 9) == CGSize(width: 380, height: 192))  // more scroll
+        // One height for every tab (your pick, 2026-11-23): switching tabs never changes the island's size.
+        for page in ExpandedPage.allCases {
+            #expect(IslandMetrics.size(for: .expanded(page), appearance: .liquidGlass) == CGSize(width: 340, height: 196), "\(page)")
+        }
+        // Quick add: the same height while you type; taller only while the month grid or the wheels are open.
+        #expect(IslandMetrics.size(for: .expanded(.calendar), appearance: .liquidGlass, quickAddHeight: 110).height == 196)
+        #expect(IslandMetrics.size(for: .expanded(.calendar), appearance: .liquidGlass, quickAddHeight: 265).height == CGFloat(265 + 52 + 28))
         // The panel never resizes, so every tab plus the gap must fit inside it.
         for look in IslandAppearance.allCases {
             for page in ExpandedPage.allCases {
-                let size = IslandMetrics.size(for: .expanded(page), appearance: look, agendaRows: 3, timerRows: 2)
+                let size = IslandMetrics.size(for: .expanded(page), appearance: look)
                 let bottom: CGFloat = IslandMetrics.topGap(for: .expanded(page), appearance: look) + size.height
                 #expect(bottom <= IslandMetrics.panelSize.height, "\(page)")
             }
@@ -129,26 +132,81 @@ struct IslandMetricsTests {
         #expect(hudBottom <= 40)
     }
 
+    @Test func notchLookGrowsOutOfTheCameraHousing() {
+        // Your picks, 2026-12-10, on the MacBook Air M5 (notch 179 × 32 pt): the Notch look starts at the screen's top
+        // edge. What rests sits in 36 pt wings beside the camera (the housing has no pixels); the HUD, notices and the
+        // open island grow down out of the notch, their content under the camera.
+        let m5 = IslandDisplayGeometry(screenSize: CGSize(width: 1470, height: 956), notchWidth: 179,
+                                       topSafeInset: 32, backingScale: 2, menuBarHeight: 34)
+        #expect(m5.panelTopInset(for: .black) == 0)
+        #expect(m5.panelTopInset(for: .blackPill) == 32)    // floating looks keep starting under the housing
+        #expect(m5.panelTopInset(for: .liquidGlass) == 32)
+        // Resting shapes: the notch plus a wing each side, menu-bar tall (its bottom edge lines up with the bar's), no
+        // band, 6 pt flares and 8 pt corners (your picks, 2026-12-10: 44 wings and 16 pt corners read as a blob).
+        let resting = CGSize(width: 179 + 72, height: 34)
+        for surface in [IslandSurface.compact(.keptMusic), .compact(.timer), .compact(.keepAwake), .compact(.resting), .slim] {
+            #expect(IslandMetrics.size(for: surface, appearance: .black, geometry: m5) == resting)
+            #expect(IslandMetrics.cameraBand(for: surface, appearance: .black, geometry: m5) == 0)
+            #expect(IslandMetrics.notchShoulder(for: surface, appearance: .black, geometry: m5) == 6)
+        }
+        #expect(IslandMetrics.cornerRadius(for: .compact(.keptMusic), appearance: .black, geometry: m5) == 8)
+        // With the menu bar hidden the pill is never shorter than the notch.
+        let hiddenBar = IslandDisplayGeometry(screenSize: CGSize(width: 1470, height: 956), notchWidth: 179,
+                                              topSafeInset: 32, backingScale: 2, menuBarHeight: 0)
+        #expect(IslandMetrics.pillSize(appearance: .black, geometry: hiddenBar).height == 32)
+        // Notices: the open island's width, so opening one only grows it down.
+        #expect(IslandMetrics.size(for: .compact(.headphones), appearance: .black, geometry: m5) == CGSize(width: 340, height: 80))
+        // Layout A: the tabs sit beside the camera; every page starts 8 pt under them, one height on every tab (188).
+        #expect(IslandMetrics.tabRow(appearance: .black, geometry: m5) == 0)
+        #expect(IslandMetrics.size(for: .expanded(.music), appearance: .black, geometry: m5) == CGSize(width: 340, height: 188))
+        #expect(IslandMetrics.size(for: .expanded(.timers), appearance: .black, geometry: m5) == CGSize(width: 340, height: 188))
+        #expect(IslandMetrics.size(for: .expanded(.calendar), appearance: .black, geometry: m5) == CGSize(width: 340, height: 188))
+        #expect(IslandMetrics.tabRow(appearance: .blackPill, geometry: m5) == 28)
+        #expect(IslandMetrics.notchShoulder(for: .expanded(.music), appearance: .black, geometry: m5) == 20)
+        // The HUD: macOS 27's 301 × 64 under the notch, merged with it: no gap, no round top, 14 pt flares, and its
+        // lower half the same capsule as macOS's (32 pt corners). Notices stop at 22.
+        let hud = IslandSurface.compact(.hud(.volume))
+        #expect(IslandMetrics.size(for: hud, appearance: .black, geometry: m5) == CGSize(width: 301, height: 96))
+        #expect(IslandMetrics.topGap(for: hud, appearance: .black, geometry: m5) == 0)
+        #expect(IslandMetrics.notchTopRadius(for: hud, appearance: .black, geometry: m5) == 0)
+        #expect(IslandMetrics.notchShoulder(for: hud, appearance: .black, geometry: m5) == 14)
+        #expect(IslandMetrics.cornerRadius(for: hud, appearance: .black, geometry: m5) == 32)
+        #expect(IslandMetrics.cornerRadius(for: .compact(.headphones), appearance: .black, geometry: m5) == 22)
+        // The countdown bar is the right wing's.
+        #expect(IslandMetrics.slimBarStart(appearance: .black, parts: .init(bar: true), geometry: m5) == 89.5)
+        #expect(IslandMetrics.dayAgendaHeight(underNotch: true) == 116)  // three events and a peek: 156 − 8 − 28 − 2 − 2
+        // Black Pill and Glass on the same screen: unchanged, and their HUD keeps floating without shoulders.
+        #expect(IslandMetrics.size(for: .expanded(.music), appearance: .blackPill, geometry: m5) == CGSize(width: 340, height: 196))
+        #expect(IslandMetrics.size(for: .compact(.keptMusic), appearance: .blackPill, geometry: m5) == CGSize(width: 128, height: 34))
+        #expect(IslandMetrics.topGap(for: hud, appearance: .blackPill, geometry: m5) == 6)
+        #expect(IslandMetrics.notchShoulder(for: hud, appearance: .blackPill, geometry: m5) == 0)
+        // The tallest island (Quick add's month grid) plus its 20 pt flares still fits the panel.
+        let tallest = IslandMetrics.size(for: .expanded(.calendar), appearance: .black, geometry: m5, quickAddHeight: 280)
+        #expect(tallest.height <= IslandMetrics.panelSize.height)
+        #expect(tallest.width + 40 <= IslandMetrics.panelSize.width)
+    }
+
     @Test func notchProfileDrivesBlackGeometry() {
         let narrow = IslandDisplayGeometry(screenSize: CGSize(width: 900, height: 600), notchWidth: 160,
                                             topSafeInset: 32, backingScale: 2)
         let wide = IslandDisplayGeometry(screenSize: CGSize(width: 1200, height: 800), notchWidth: 210,
                                          topSafeInset: 32, backingScale: 2)
 
-        #expect(IslandMetrics.pillSize(appearance: .black, geometry: narrow).width == 160)
-        #expect(IslandMetrics.pillSize(appearance: .black, geometry: wide).width == 210)
-        #expect(IslandMetrics.size(for: .compact(.keptMusic), appearance: .black, geometry: wide).width == 210)
-        #expect(IslandMetrics.notchShoulder(for: .compact(.keptMusic), geometry: wide) > 6)
+        // The resting pill follows the notch: its width plus a 36 pt wing each side (2026-12-10).
+        #expect(IslandMetrics.pillSize(appearance: .black, geometry: narrow).width == 232)  // 160 + 2 × 36
+        #expect(IslandMetrics.pillSize(appearance: .black, geometry: wide).width == 282)  // 210 + 2 × 36
+        #expect(IslandMetrics.size(for: .compact(.keptMusic), appearance: .black, geometry: wide).width == 282)
+        #expect(IslandMetrics.notchShoulder(for: .compact(.keptMusic), geometry: wide) == 6)
     }
 
     @Test func expandedContentRespectsSmallDisplayProfile() {
-        let small = IslandDisplayGeometry(screenSize: CGSize(width: 400, height: 600), notchWidth: nil,
+        let small = IslandDisplayGeometry(screenSize: CGSize(width: 370, height: 600), notchWidth: nil,
                                            topSafeInset: 0, backingScale: 2)
         let normal = IslandDisplayGeometry(screenSize: CGSize(width: 1440, height: 900), notchWidth: 185,
                                             topSafeInset: 32, backingScale: 2)
 
-        #expect(IslandMetrics.size(for: .expanded(.music), appearance: .liquidGlass, geometry: small).width == 352)
-        #expect(IslandMetrics.size(for: .expanded(.music), appearance: .liquidGlass, geometry: normal).width == 380)
+        #expect(IslandMetrics.size(for: .expanded(.music), appearance: .liquidGlass, geometry: small).width == 322)  // 370 − 48
+        #expect(IslandMetrics.size(for: .expanded(.music), appearance: .liquidGlass, geometry: normal).width == 340)
     }
 
     @Test func onlyNotchedDisplaysReserveTheTopSafeArea() {

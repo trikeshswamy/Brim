@@ -86,7 +86,8 @@ public final class MediaKeyTap: MediaKeyService {
         guard type.rawValue == 14, let handler, let event = NSEvent(cgEvent: event), event.subtype.rawValue == 8,
               let press = MediaKeyPress.decode(data1: event.data1,
                                                optionShift: event.modifierFlags.contains([.option, .shift]),
-                                               control: event.modifierFlags.contains(.control))
+                                               control: event.modifierFlags.contains(.control),
+                                               command: event.modifierFlags.contains(.command))
         else { return false }
         return handler(press)
     }

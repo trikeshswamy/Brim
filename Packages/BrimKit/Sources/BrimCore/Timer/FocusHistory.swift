@@ -29,15 +29,19 @@ public struct SessionNote: Codable, Equatable, Sendable {
     public var text: String
     /// 1–5, if you gave one.
     public var energy: Int?
+    /// "+ Learned" in the Focus card (2026-11-23); nil in notes saved before.
+    public var learned: String?
 
-    public init(text: String, energy: Int? = nil) {
+    public init(text: String, energy: Int? = nil, learned: String? = nil) {
         self.text = text
         self.energy = energy
+        self.learned = learned?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
     }
 
-    /// "Wrote the intro · Energy 4".
+    /// "Wrote the intro · Energy 4 · Learned: async let".
     public var line: String {
-        [text.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty, energy.map { "Energy \($0)" }]
+        [text.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty, energy.map { "Energy \($0)" },
+         learned.map { "Learned: \($0)" }]
             .compactMap { $0 }.joined(separator: " · ")
     }
 }

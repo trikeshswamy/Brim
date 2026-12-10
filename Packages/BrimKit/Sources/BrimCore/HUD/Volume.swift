@@ -39,8 +39,10 @@ public struct VolumeState: Equatable, Sendable {
 /// What the sound plays on, as an icon.
 public enum AudioOutputKind: Equatable, Sendable {
     case airpods, airpodsPro, airpodsMax
-    /// Other Bluetooth audio: earbuds and headphones (most Bluetooth outputs are).
+    /// Other Bluetooth audio you wear over the ears (or that says nothing about its shape).
     case headphones
+    /// Other earbuds (your Nord Buds, 2026-11-27: the HUD showed over-ear headphones for them).
+    case earbuds
     case airplay
     /// HDMI or DisplayPort: a TV or a monitor's speakers.
     case display
@@ -53,6 +55,7 @@ public enum AudioOutputKind: Equatable, Sendable {
         case .airpodsPro: "airpods.pro"
         case .airpodsMax: "airpods.max"
         case .headphones: "headphones"
+        case .earbuds: "earbuds"
         case .airplay: "airplayaudio"
         case .display: "tv"
         case .external: "hifispeaker"
@@ -62,7 +65,10 @@ public enum AudioOutputKind: Equatable, Sendable {
     /// From CoreAudio's transport type (its four-character code, e.g. "blue") and model UID. Bluetooth model UIDs
     /// read "<product> <vendor>" in hex: Apple's vendor (4c) names AirPods by product (your other earbuds report
     /// "ffffffff ffffffff", so they're headphones). Nil for the built-in speakers.
-    public static func from(transport: String, modelUID: String?) -> AudioOutputKind? {
+    /// Other Bluetooth outputs follow the output list's rule (`AudioOutput.bluetoothKind`): the name first ("Buds" →
+    /// earbuds), then the Bluetooth class, which `minor` reads only when the name doesn't say.
+    public static func from(transport: String, modelUID: String?, name: String? = nil,
+                            minor: () -> Int? = { nil }) -> AudioOutputKind? {
         switch transport {
         case "bltn": return nil
         case "blue", "blea":
@@ -70,7 +76,13 @@ public enum AudioOutputKind: Equatable, Sendable {
             case "AirPods"?: return .airpods
             case "AirPods Pro"?: return .airpodsPro
             case "AirPods Max"?: return .airpodsMax
-            default: return .headphones
+            default:
+                let byName = AudioOutput.bluetoothKind(name: name ?? "", minor: nil)
+                switch byName == .bluetooth ? AudioOutput.bluetoothKind(name: "", minor: minor()) : byName {
+                case .earbuds: return .earbuds
+                case .speaker: return .external
+                default: return .headphones
+                }
             }
         case "airp": return .airplay
         case "hdmi", "dprt": return .display

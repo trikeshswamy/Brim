@@ -18,10 +18,10 @@ import BrimSystem
 @MainActor
 final class HealthLog {
     static let url = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        .appendingPathComponent("Brim/health.jsonl")
+        .appendingPathComponent("\(AppIdentity.supportFolderName())/health.jsonl")
     /// Where it was until 0.18.2; moved over once, at the first launch that finds it there.
     private static let oldURL = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)[0]
-        .appendingPathComponent("Logs/Brim/health.jsonl")
+        .appendingPathComponent("Logs/\(AppIdentity.supportFolderName())/health.jsonl")
     private static var interval: Duration {
         #if DEBUG
         // Debug check: `--health-interval 5` writes a line every 5 s instead of every 10 minutes.

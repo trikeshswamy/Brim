@@ -15,6 +15,21 @@ public final class CalendarStore {
     public private(set) var soon: CalendarEvent?
     /// Today's events for the Calendar tab, ended ones included.
     public private(set) var agenda: [CalendarEvent] = []
+    /// Calendar v2's ‹ › arrows: days away from today (0 = today, -1 = yesterday). Back to today when the tab closes.
+    public private(set) var dayOffset = 0
+    /// The shown day's events: today's agenda, or the day the arrows moved to.
+    public private(set) var dayEvents: [CalendarEvent] = []
+    /// The shown day's Reminders items that aren't done (read after its events; none without Reminders access).
+    public private(set) var dayReminders: [CalendarEvent] = []
+    @ObservationIgnored private var readingReminders: Task<Void, Never>?
+
+    /// The day list: its reminders first (they have no length), then its events. A pending delete stays as its row.
+    public var dayItems: [CalendarEvent] { dayReminders + dayEvents }
+    /// Calendar v2's 🗑 (your pick, 2026-11-25): the event you just deleted. Its row reads "Deleted · Undo" for 5 s;
+    /// only then is it removed from your calendar, so Undo never has to put anything back.
+    public private(set) var pendingDelete: CalendarEvent?
+    /// The arrows stop a year either way.
+    public static let dayRange = -366...366
     /// Your calendars, for Settings → Calendar.
     public private(set) var calendars: [CalendarSource] = []
     public private(set) var availability: Availability = .starting
@@ -38,6 +53,9 @@ public final class CalendarStore {
     @ObservationIgnored private var shown: Set<String> = []
     @ObservationIgnored private var wake: Task<Void, Never>?
     @ObservationIgnored private var listener: Task<Void, Never>?
+    @ObservationIgnored private var deleting: Task<Void, Never>?
+    /// How long Undo stays before the delete really happens.
+    @ObservationIgnored var deleteWindow: Duration = .seconds(5)
     /// Tests set the clock by hand.
     @ObservationIgnored var now: () -> Date = Date.init
 
@@ -79,7 +97,109 @@ public final class CalendarStore {
         let current = now()
         agenda = enabled ? CalendarRules.agenda(in: events, now: current) : []
         soon = next.flatMap { $0.start > current && $0.start.timeIntervalSince(current) <= SideRules.classWindow ? $0 : nil }
+        readDay(ready: ready)
         schedule()
+    }
+
+    /// The day the ‹ › arrows show (midnight of it).
+    public var shownDay: Date {
+        let calendar = Calendar.current
+        let today = calendar.startOfDay(for: now())
+        return calendar.date(byAdding: .day, value: dayOffset, to: today) ?? today
+    }
+
+    /// ‹ or ›: one day back or forward. Reads only that day, once (no polling).
+    public func moveDay(by days: Int) {
+        let offset = min(max(dayOffset + days, Self.dayRange.lowerBound), Self.dayRange.upperBound)
+        guard offset != dayOffset else { return }
+        dayOffset = offset
+        readDay(ready: enabled && availability == .ready)
+    }
+
+    /// A click on the day's name, or the tab closing: back to today.
+    public func showToday() {
+        guard dayOffset != 0 else { return }
+        dayOffset = 0
+        readDay(ready: enabled && availability == .ready)
+    }
+
+    /// The 🗑 on an event: Undo for 5 s, then it's deleted from your calendar. A second 🗑 meanwhile deletes the first
+    /// one at once (one Undo at a time).
+    public func delete(_ event: CalendarEvent) {
+        hold(event, done: false)
+        Usage.note("calendar.delete")
+    }
+
+    /// A reminder's ring ticked (your ask, 2026-11-26: "why can't I tick it"): it reads "Done · Undo" for 5 s,
+    /// struck through, then it's ticked in Apple's Reminders and leaves the list. Same Undo as 🗑.
+    public func complete(_ reminder: CalendarEvent) {
+        guard reminder.isReminder else { return }
+        hold(reminder, done: true)
+        Usage.note("calendar.reminderDone")
+    }
+
+    /// Whether the row waiting on Undo is a tick (true) or a delete.
+    public private(set) var pendingIsDone = false
+
+    private func hold(_ event: CalendarEvent, done: Bool) {
+        guard event.canDelete, pendingDelete?.id != event.id else { return }
+        if pendingDelete != nil { commitDelete() }
+        pendingDelete = event
+        pendingIsDone = done
+        deleting = Task { [weak self, deleteWindow] in
+            try? await Task.sleep(for: deleteWindow)
+            guard !Task.isCancelled else { return }
+            self?.commitDelete()
+        }
+    }
+
+    /// Undo: nothing was deleted yet, so the event simply stays.
+    public func undoDelete() {
+        guard pendingDelete != nil, deleting != nil else { return }  // nil: the 5 s are up and it's being deleted
+        deleting?.cancel()
+        deleting = nil
+        pendingDelete = nil
+        Usage.note(pendingIsDone ? "calendar.reminderDoneUndo" : "calendar.deleteUndo")
+    }
+
+    private func commitDelete() {
+        deleting?.cancel()
+        deleting = nil
+        guard let event = pendingDelete else { return }
+        let tick = pendingIsDone
+        Task { [weak self, service] in
+            let done = tick ? await service.complete(event) : await service.delete(event)
+            if !done { Log.app.error("Calendar: couldn't \(tick ? "tick" : "delete", privacy: .public) it; it stays") }
+            // Cleared after the delete, so the row doesn't flash back before EventKit's change arrives.
+            if self?.pendingDelete?.id == event.id { self?.pendingDelete = nil }
+            self?.refresh()
+        }
+    }
+
+    private func readDay(ready: Bool) {
+        let day = shownDay
+        if dayOffset == 0 {
+            dayEvents = agenda
+        } else {
+            dayEvents = ready ? CalendarRules.dayAgenda(in: CalendarRules.visible(service.events(on: day), hidden: hiddenCalendars),
+                                                        day: day) : []
+        }
+        readReminders(on: day, ready: ready)
+    }
+
+    /// Async (EventKit fetches reminders off the main thread); a newer day or refresh replaces an older read.
+    private func readReminders(on day: Date, ready: Bool) {
+        readingReminders?.cancel()
+        guard ready else {
+            dayReminders = []
+            return
+        }
+        readingReminders = Task { [weak self, service, hiddenCalendars] in
+            let found = await service.reminders(on: day)
+            guard !Task.isCancelled, let self, self.shownDay == day else { return }
+            let visible = CalendarRules.visible(found, hidden: hiddenCalendars)
+            if visible != self.dayReminders { self.dayReminders = visible }
+        }
     }
 
     /// Debug (`--calendar-preview`): a made-up event as if it were in your calendar, starting in 5 min 3 s,
@@ -148,7 +268,7 @@ struct EventRow: View {
                         Text(event.title)
                             .font(.system(size: 13, weight: .semibold))
                             .lineLimit(1)
-                        Text("\(event.start, format: .dateTime.hour().minute()) · \(CalendarRules.countdown(to: event.start, now: context.date))")
+                        Text("\(Clock.time(event.start)) · \(CalendarRules.countdown(to: event.start, now: context.date))")
                             .font(.system(size: 12))
                             .foregroundStyle(.secondary)
                     }

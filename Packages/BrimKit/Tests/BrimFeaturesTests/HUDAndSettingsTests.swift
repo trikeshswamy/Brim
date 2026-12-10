@@ -257,7 +257,7 @@ struct HeadphonesStoreTests {
     }
 
     /// Your 3-day check (2026-10-05): earbuds re-announced themselves every 3–15 min, 93 notices in 1.5 days.
-    @Test func reconnectingWithinHalfAnHourStaysQuiet() {
+    @Test func reconnectingShowsEveryTimeButABlip() {
         var clock = Date()
         let island = IslandCoordinator(now: { clock })
         let store = HeadphonesStore(service: FakeHeadphones(), island: island)
@@ -266,15 +266,15 @@ struct HeadphonesStoreTests {
         store.onConnection = { _, shown in seen.append(shown) }
         let earbuds = HeadphonesBattery(name: "Earbuds")
         store.handle(HeadphonesConnection(battery: earbuds))               // shows
-        clock += 10 * 60
+        clock += 5
         island.reevaluate()
-        store.handle(HeadphonesConnection(battery: earbuds))               // again 10 min later: quiet
+        store.handle(HeadphonesConnection(battery: earbuds))               // again 5 s later (a blip): quiet
         #expect(island.surface == .hidden)
         store.handle(HeadphonesConnection(battery: pods))                  // another device: shows
         #expect(island.surface == .compact(.headphones))
-        clock += 31 * 60
+        clock += 60
         island.reevaluate()
-        store.handle(HeadphonesConnection(battery: earbuds))               // after half an hour: shows again
+        store.handle(HeadphonesConnection(battery: earbuds))               // a minute later: shows again
         #expect(seen == [true, false, true, true])
     }
 
@@ -363,9 +363,31 @@ final class FakeCalendar: CalendarService {
         return true
     }
     func eventsToday() -> [CalendarEvent] { events }
+    /// Every event, whatever the day: the store keeps the day's own (CalendarRules.dayAgenda).
+    var dayReads = 0
+    func events(on day: Date) -> [CalendarEvent] {
+        dayReads += 1
+        return events
+    }
     var calendarList: [CalendarSource] = []
     func calendars() -> [CalendarSource] { calendarList }
     func start() {}
+    var deleted: [String] = []
+    func delete(_ event: CalendarEvent) async -> Bool {
+        deleted.append(event.id)
+        events.removeAll { $0.id == event.id }
+        reminderItems.removeAll { $0.id == event.id }
+        return true
+    }
+    /// Reminders due on any day asked (like `events(on:)`).
+    var reminderItems: [CalendarEvent] = []
+    func reminders(on day: Date) async -> [CalendarEvent] { reminderItems }
+    var completed: [String] = []
+    func complete(_ reminder: CalendarEvent) async -> Bool {
+        completed.append(reminder.id)
+        reminderItems.removeAll { $0.id == reminder.id }
+        return true
+    }
 }
 
 /// Real time, starting from today's midday, so a test's "in 8 minutes" is always today. Brim's calendar counts only
@@ -1023,5 +1045,54 @@ struct BubbleTuckTests {
                 #expect(later <= earlier)   // less and less shows, all the way in
             }
         }
+    }
+}
+
+/// Notices v2 (2026-11-26): what the two lines and the ring say.
+struct NoticesV2Tests {
+    @Test func chargingSaysWhenItsFull() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let charging = BatteryState(level: 0.8, power: .charging, lowPowerMode: false, minutesToFull: 40)
+        #expect(BatteryNoticeView.caption(.pluggedIn(charging: true)) == "Charging")
+        #expect(BatteryNoticeView.detail(.pluggedIn(charging: true), state: charging, now: now)
+            == "Full by " + Clock.time(now.addingTimeInterval(40 * 60)))
+        // macOS still working it out (-1), or holding at the limit: no made-up time.
+        let early = BatteryState.from(state: "AC Power", isCharging: true, isCharged: false, current: 80, max: 100,
+                                      lowPowerMode: false, timeToFull: -1)
+        #expect(early.minutesToFull == nil)
+        #expect(BatteryNoticeView.detail(.pluggedIn(charging: true), state: early, now: now) == "On power")
+        #expect(early.percent == 80)
+    }
+
+    @Test func earbudsRingIsTheLowerBud() {
+        #expect(HeadphonesNoticeContent.ringLevel(HeadphonesBattery(name: "AirPods Pro", left: 80, right: 70, caseLevel: 100)) == 70)
+        #expect(HeadphonesNoticeContent.ringLevel(HeadphonesBattery(name: "WH-1000XM5", single: 55)) == 55)
+        #expect(HeadphonesNoticeContent.ringLevel(HeadphonesBattery(name: "OnePlus Nord Buds 3r")) == nil)  // no ring
+        #expect(NoticeRing.tint(for: 15) == .yellow && NoticeRing.tint(for: 10) == .red && NoticeRing.tint(for: 50) == .primary)
+        #expect(NoticeRing.earbudsTint(for: 100) == .green && NoticeRing.earbudsTint(for: 80) == .green)
+        #expect(NoticeRing.earbudsTint(for: 79) == .primary && NoticeRing.earbudsTint(for: 50) == .primary)
+        #expect(NoticeRing.earbudsTint(for: 49) == .yellow && NoticeRing.earbudsTint(for: 20) == .yellow)
+        #expect(NoticeRing.earbudsTint(for: 11) == .yellow && NoticeRing.earbudsTint(for: 10) == .red)
+        #expect(HeadphonesNoticeContent.spoken(HeadphonesBattery(name: "AirPods Pro", left: 80, right: 70, caseLevel: 60),
+                                               disconnected: false) == "AirPods Pro, connected, left 80%, right 70%, case 60%")
+    }
+}
+
+/// Your report (2026-11-26): buds back 8 s after "Disconnected" showed no notice.
+struct EarbudsReconnectTests {
+    @Test func reconnectingRightAfterADisconnectShows() {
+        var clock = Date()
+        let island = IslandCoordinator(now: { clock })
+        let store = HeadphonesStore(service: FakeHeadphones(), island: island)
+        store.now = { clock }
+        var seen: [Bool] = []
+        store.onConnection = { _, shown in seen.append(shown) }
+        let buds = HeadphonesBattery(name: "OnePlus Nord Buds 3r")
+        store.handle(HeadphonesConnection(battery: buds))                       // connected: shows
+        clock += 120
+        store.handle(HeadphonesConnection(battery: buds, disconnected: true))   // disconnected: shows
+        clock += 8
+        store.handle(HeadphonesConnection(battery: buds))                       // back 8 s later: shows too
+        #expect(seen == [true, true, true])
     }
 }

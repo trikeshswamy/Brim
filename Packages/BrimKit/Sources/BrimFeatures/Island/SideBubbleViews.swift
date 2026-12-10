@@ -140,13 +140,13 @@ struct SideBubblesLayer: View {
             Group {
                 if appearance == .black {
                     NotchShape(bottomRadius: pill.height / 2,
-                               shoulder: IslandMetrics.notchShoulder(for: .compact(.keptMusic), geometry: geometry))
-                        .frame(width: pill.width + 2 * IslandMetrics.notchShoulder(for: .compact(.keptMusic), geometry: geometry),
+                               shoulder: IslandMetrics.notchShoulder(for: .compact(.keptMusic), appearance: appearance, geometry: geometry))
+                        .frame(width: pill.width + 2 * IslandMetrics.notchShoulder(for: .compact(.keptMusic), appearance: appearance, geometry: geometry),
                                height: pill.height)
                 } else {
                     Capsule()
                         .frame(width: pill.width, height: pill.height)
-                        .padding(.top, IslandMetrics.topGap(for: .compact(.keptMusic), appearance: appearance))
+                        .padding(.top, IslandMetrics.topGap(for: .compact(.keptMusic), appearance: appearance, geometry: geometry))
                 }
             }
             .blendMode(.destinationOut)

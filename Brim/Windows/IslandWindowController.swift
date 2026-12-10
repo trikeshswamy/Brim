@@ -78,17 +78,22 @@ final class IslandWindowController {
     var onLeftCountdownClick: (() -> Void)?
     /// The slim line's marks (keep-awake dot, countdown bar): a click on the bar opens its tab.
     var slimMarks: () -> SideBubbles = { .none }
-    /// Timers listed in the Timers tab (0–2 rows; more scroll): it sets that tab's height.
-    var timerRows: () -> Int = { 0 }
-    /// Today's events in the Calendar tab (up to 3 show): it sets that tab's height.
-    var agendaRows: () -> Int = { 0 }
+    /// Quick add's form is open in the Calendar tab: the island is taller, and holds the keyboard.
+    var quickAddHeight: () -> CGFloat? = { nil }
     private var swipeMonitor: Any?
+    /// The wings stepping aside for the menu bar (your pick, 2026-12-10): the pointer watch, the 0.6 s wait before they
+    /// come back, and whether another app's menu is open.
+    private var menuBarMonitor: Any?
+    private var menuBarObservers: [NSObjectProtocol] = []
+    private var wingsBack: Task<Void, Never>?
+    private var otherAppMenuOpen = false
     private var swipeTravel = (dx: 0.0, dy: 0.0)
     private var swipeOn: BubbleSide?
 
     func show() {
         listenForSwipes()
         listenForMenus()
+        listenForMenuBar()
         reposition()
         strip.orderFrontRegardless()
         // Re-runs whenever the island's surface or the HUD style changes.
@@ -99,13 +104,25 @@ final class IslandWindowController {
     func reposition() {
         guard let screen = ScreenLocator.islandScreen() else { return }
         geometryStore.value = ScreenLocator.geometry(on: screen)
-        let geometry = geometryStore.value
-        let size = IslandMetrics.panelSize
-        let frame = NSRect(x: screen.frame.midX - size.width / 2,
-                           y: screen.frame.maxY - geometry.islandTopInset - size.height,
-                           width: size.width, height: size.height)
-        panel.setFrame(frame, display: false)
         applyCurrentState()
+    }
+
+    /// How far below the screen's top edge the panel starts: at the edge for the Notch look on a notched display,
+    /// under the camera housing otherwise (`IslandDisplayGeometry.panelTopInset`).
+    private var panelTop: CGFloat { geometryStore.value.panelTopInset(for: settings.appearance) }
+    /// The resting pill with its flares: on a notched display the hover strip spans the wings, not just the notch.
+    private var restingWidth: CGFloat {
+        let geometry = geometryStore.value, appearance = settings.appearance
+        return IslandMetrics.pillSize(appearance: appearance, geometry: geometry).width
+            + 2 * IslandMetrics.notchShoulder(for: .compact(.keptMusic), appearance: appearance, geometry: geometry)
+    }
+
+    /// Moves the panel when the display or the look changes; the same frame again does nothing.
+    private func placePanel(on screen: NSScreen) {
+        let size = IslandMetrics.panelSize
+        let frame = NSRect(x: screen.frame.midX - size.width / 2, y: screen.frame.maxY - panelTop - size.height,
+                           width: size.width, height: size.height)
+        if panel.frame != frame { panel.setFrame(frame, display: false) }
     }
 
     /// How far below the screen's top edge the island ends for `surface` (default: what shows now): the
@@ -113,9 +130,10 @@ final class IslandWindowController {
     func islandBottom(for surface: IslandSurface? = nil) -> CGFloat {
         let surface = surface ?? coordinator.surface
         let geometry = geometryStore.value
-        let size = IslandMetrics.size(for: surface, appearance: settings.appearance, agendaRows: agendaRows(),
-                                      timerRows: timerRows(), geometry: geometry)
-        return geometry.islandTopInset + IslandMetrics.topGap(for: surface, appearance: settings.appearance) + size.height
+        let size = IslandMetrics.size(for: surface, appearance: settings.appearance, geometry: geometry,
+                                      quickAddHeight: quickAddHeight(),
+                                      calendarNewLayout: settings.calendarNewLayout)
+        return panelTop + IslandMetrics.topGap(for: surface, appearance: settings.appearance, geometry: geometry) + size.height
     }
 
     // MARK: - Following the coordinator
@@ -124,10 +142,13 @@ final class IslandWindowController {
         let surface = coordinator.surface
         let appearance = settings.appearance
         let geometry = geometryStore.value
-        let islandSize = IslandMetrics.size(for: surface, appearance: appearance, agendaRows: agendaRows(),
-                                            timerRows: timerRows(), geometry: geometry)
-        let topGap = IslandMetrics.topGap(for: surface, appearance: appearance)
+        let islandSize = IslandMetrics.size(for: surface, appearance: appearance, geometry: geometry,
+                                      quickAddHeight: quickAddHeight(),
+                                      calendarNewLayout: settings.calendarNewLayout)
+        let topGap = IslandMetrics.topGap(for: surface, appearance: appearance, geometry: geometry)
         guard let screen = ScreenLocator.islandScreen() else { return }
+        placePanel(on: screen)
+        let panelTop = self.panelTop
         hideAfterAnimation?.cancel()
         if !surface.isExpanded, !holds.subtracting([.debug]).isEmpty {
             holds.subtract([.menu, .afterMenu, .drag])  // closed by something else (the full-screen player): nothing to hold
@@ -138,7 +159,7 @@ final class IslandWindowController {
         case .hidden:
             panel.ignoresMouseEvents = true
             setIslandTracking(nil)
-            strip.place(Self.topStrip(on: screen, topInset: geometry.islandTopInset))
+            strip.place(Self.topStrip(on: screen, topInset: panelTop, minWidth: restingWidth))
             // Keep the panel up until the collapse animation has played, then take it off screen.
             hideAfterAnimation = Task { [weak self] in
                 try? await Task.sleep(for: .milliseconds(450))
@@ -150,7 +171,7 @@ final class IslandWindowController {
             panel.ignoresMouseEvents = true
             setIslandTracking(nil)
             panel.orderFrontRegardless()
-            strip.place(Self.topStrip(on: screen, topInset: geometry.islandTopInset))
+            strip.place(Self.topStrip(on: screen, topInset: panelTop, minWidth: restingWidth))
         case .compact:
             panel.ignoresMouseEvents = true
             setIslandTracking(nil)
@@ -159,11 +180,29 @@ final class IslandWindowController {
             strip.place(Self.compactArea(on: screen, size: islandSize, topGap: topGap,
                                          ring: IslandMetrics.timerBubble(appearance: appearance, geometry: geometry),
                                          left: sides.hasLeft, right: sides.right != nil,
-                                         topInset: geometry.islandTopInset))
+                                         topInset: panelTop))
         case .expanded:
             panel.orderFrontRegardless()
-            strip.place(Self.topStrip(on: screen, topInset: geometry.islandTopInset))
+            strip.place(Self.topStrip(on: screen, topInset: panelTop, minWidth: restingWidth))
             setIslandTracking(islandSize, topGap: topGap)
+        }
+        // Wings aside for the menu bar: clicks there go to the menu bar, not Brim.
+        let aside = coordinator.wingsAside && IslandMetrics.isWinged(surface)
+        strip.ignoresMouseEvents = aside
+        setAsideAlpha(aside, animated: IslandMetrics.isWinged(surface))
+    }
+
+    /// The wings' fade is the window's own alpha, not SwiftUI's opacity: a SwiftUI fade also rode the open/close spring,
+    /// so an island opening right after the menu bar grew see-through for 0.3 s (your recording, 2026-12-10, 0:03).
+    /// Anything that isn't resting snaps back to full at once.
+    private func setAsideAlpha(_ aside: Bool, animated: Bool) {
+        let target: CGFloat = aside ? 0 : 1
+        guard panel.alphaValue != target else { return }
+        // A zero-length group (not a plain set) also stops a fade still running.
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = animated ? (aside ? 0.15 : 0.25) : 0
+            context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            panel.animator().alphaValue = target
         }
     }
 
@@ -196,7 +235,7 @@ final class IslandWindowController {
         // (deltaY is negative for upward movement; pushes more than 0.4 s apart don't add up.)
         if settings.openOnPush, event.deltaY < 0,
            let screen = ScreenLocator.islandScreen(),
-           location.y >= screen.frame.maxY - geometryStore.value.islandTopInset - 1 {
+           location.y >= screen.frame.maxY - panelTop - 1 {
             if Date.now.timeIntervalSince(lastPushAt) > 0.4 { pushDistance = 0 }
             pushDistance += -event.deltaY
             lastPushAt = .now
@@ -296,6 +335,12 @@ final class IslandWindowController {
         restTimer?.cancel()
         pushDistance = 0
         Log.island.debug("Opening island: \(reason, privacy: .public)")
+        // Resting on the countdown ring beside the pill opens its own tab, like a click on it (your pick 2026-11-26,
+        // "calendar on hover": the 5-min ring opens Calendar with the event's name, not Music).
+        if reason != "click", bubble(atStripX: NSEvent.mouseLocation.x - strip.frame.minX) == .right {
+            onRightBubbleClick?()
+            return
+        }
         coordinator.hoverChanged(true)
     }
 
@@ -328,6 +373,8 @@ final class IslandWindowController {
         case popover
         /// Debug screenshots of the real island (`--hold-island`).
         case debug
+        /// Quick add's form is open (2026-11-23): you're typing in the island, so it stays open wherever the pointer is.
+        case typing
     }
 
     private var holds: Set<Hold> = [] {
@@ -347,6 +394,64 @@ final class IslandWindowController {
     #else
     private var menuHoldsOff: Bool { false }
     #endif
+
+    // MARK: - Stepping aside for the menu bar
+
+    /// The wings cover 36 pt of the menu bar each side of the camera: about one short menu title or 1–2 status icons.
+    /// While your pointer is in the menu bar anywhere outside Brim, or another app's menu is open, they fade out
+    /// (0.15 s) and the hover strip lets clicks through; they come back 0.6 s after you leave the bar.
+    /// Coming from below straight onto the wings is still "on Brim": it opens as always.
+    private func listenForMenuBar() {
+        guard menuBarMonitor == nil else { return }
+        // Other apps' windows and the menu bar (Brim's own windows report through the strip).
+        menuBarMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged]) { [weak self] _ in
+            MainActor.assumeIsolated { self?.menuBarPointerMoved() }
+        }
+        // macOS posts these for every app's menus: the wings stay aside while one is open.
+        let center = DistributedNotificationCenter.default()
+        menuBarObservers.append(center.addObserver(forName: .init("com.apple.HIToolbox.beginMenuTrackingNotification"),
+                                                   object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.otherAppMenuOpen = true
+                self?.menuBarPointerMoved()
+            }
+        })
+        menuBarObservers.append(center.addObserver(forName: .init("com.apple.HIToolbox.endMenuTrackingNotification"),
+                                                   object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.otherAppMenuOpen = false
+                self?.menuBarPointerMoved()
+            }
+        })
+    }
+
+    private func menuBarPointerMoved() {
+        let geometry = geometryStore.value
+        let winged = IslandMetrics.isWinged(coordinator.surface)
+            && IslandMetrics.wings(appearance: settings.appearance, geometry: geometry) != nil
+        guard winged, geometry.menuBarHeight > 0, let screen = ScreenLocator.islandScreen() else {
+            wingsBack?.cancel()
+            wingsBack = nil
+            if coordinator.wingsAside { coordinator.wingsAside = false }
+            return
+        }
+        let point = NSEvent.mouseLocation
+        let inBar = screen.frame.contains(point) && point.y >= screen.frame.maxY - geometry.menuBarHeight
+        // On the visible wings is "on Brim"; once they're aside, the whole bar is the menu bar's.
+        let onBrim = !coordinator.wingsAside && strip.frame.contains(point)
+        if inBar && !onBrim || (coordinator.wingsAside && otherAppMenuOpen) {
+            wingsBack?.cancel()
+            wingsBack = nil
+            if !coordinator.wingsAside, inBar { coordinator.wingsAside = true }
+        } else if coordinator.wingsAside, !inBar, wingsBack == nil {
+            wingsBack = Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(600))
+                guard !Task.isCancelled, let self else { return }
+                self.wingsBack = nil
+                if !self.otherAppMenuOpen { self.coordinator.wingsAside = false }
+            }
+        }
+    }
 
     private func listenForMenus() {
         guard menuObservers.isEmpty else { return }
@@ -472,7 +577,7 @@ final class IslandWindowController {
         }
         let height = topGap + islandSize.height
         islandRect = NSRect(x: screen.frame.midX - islandSize.width / 2,
-                            y: screen.frame.maxY - geometryStore.value.islandTopInset - height,
+                            y: screen.frame.maxY - panelTop - height,
                             width: islandSize.width, height: height)
         if moveMonitors.isEmpty {
             let moves: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDragged]
@@ -509,11 +614,31 @@ final class IslandWindowController {
         pointerMoved()
     }
 
+    /// Quick add's form opened or closed (2026-11-23): the island takes the keyboard and stays open, then gives the
+    /// keyboard back to the app you were in. The only time the island is ever the key window.
+    func setTyping(_ typing: Bool) {
+        guard typing != holds.contains(.typing) else { return }
+        if typing {
+            holds.insert(.typing)
+            panel.takesKeyboard = true
+            panel.ignoresMouseEvents = false
+            coordinator.hoverChanged(true)
+            panel.makeKey()
+        } else {
+            holds.remove(.typing)
+            let wasKey = panel.isKeyWindow
+            panel.takesKeyboard = false
+            // Brim never became the active app, so the app you were in still is: it gets its keyboard back.
+            if wasKey { NSWorkspace.shared.frontmostApplication?.activate() }
+            refreshPointer()
+        }
+    }
+
     private func pointerMoved() {
         guard let rect = islandRect else { return }
         let inside = rect.contains(NSEvent.mouseLocation)
         // A drag that left the island keeps the panel's mouse until you let go.
-        panel.ignoresMouseEvents = !inside && !holds.contains(.drag)
+        panel.ignoresMouseEvents = !inside && !holds.contains(.drag) && !holds.contains(.typing)
         guard inside != pointerInIsland else { return }
         pointerInIsland = inside
         updateHover()
@@ -521,8 +646,8 @@ final class IslandWindowController {
 
     // MARK: - Geometry (screen coordinates: origin bottom-left)
 
-    private static func topStrip(on screen: NSScreen, topInset: CGFloat) -> NSRect {
-        let size = IslandMetrics.hoverStrip
+    private static func topStrip(on screen: NSScreen, topInset: CGFloat, minWidth: CGFloat = 0) -> NSRect {
+        let size = CGSize(width: max(IslandMetrics.hoverStrip.width, minWidth), height: IslandMetrics.hoverStrip.height)
         return NSRect(x: screen.frame.midX - size.width / 2,
                       y: screen.frame.maxY - topInset - size.height,
                       width: size.width, height: size.height)
@@ -595,6 +720,7 @@ enum ScreenLocator {
         return IslandDisplayGeometry(screenSize: screen.frame.size,
                                      notchWidth: notchWidth,
                                      topSafeInset: screen.safeAreaInsets.top,
-                                     backingScale: screen.backingScaleFactor)
+                                     backingScale: screen.backingScaleFactor,
+                                     menuBarHeight: max(0, screen.frame.maxY - screen.visibleFrame.maxY))
     }
 }

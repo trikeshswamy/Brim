@@ -22,6 +22,9 @@ public final class IslandCoordinator {
     public private(set) var slimCarriesMusic = false
     /// The hand-off after the welcome is pointing at the island: resting Brim opens its eyes (2026-11-11).
     public var spotlit = false
+    /// Your pointer is in the menu bar outside Brim (or a menu is open): the wings fade out so every menu title and
+    /// status icon under them shows and clicks (your pick, 2026-12-10). The window sets it; only resting shapes fade.
+    public var wingsAside = false
 
     @ObservationIgnored private var state = IslandState()
     @ObservationIgnored private var wakeUp: Task<Void, Never>?

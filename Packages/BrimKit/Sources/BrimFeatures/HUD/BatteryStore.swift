@@ -43,6 +43,14 @@ public final class BatteryStore {
         }
     }
 
+    #if DEBUG
+    /// Debug (`--preview-battery`): a notice with a made-up reading, to see how it looks.
+    public func debugShow(_ notice: BatteryNotice, state: BatteryState) {
+        self.state = state
+        show(notice)
+    }
+    #endif
+
     private func show(_ notice: BatteryNotice) {
         self.notice = notice
         noticeCount += 1
@@ -50,41 +58,69 @@ public final class BatteryStore {
     }
 }
 
-/// The notice in the island, iPhone-style: what happened on the left, the level on the right.
+/// Charging v2 (your mockup OK, 2026-11-26): the 48 pt two-line notice. What happened in grey ("Charging"), the
+/// detail in white ("Full by 3:40 PM"), the level in a ring: green while charging or full, yellow in Low Power Mode,
+/// yellow under 20% and red at 10% otherwise.
 struct BatteryNoticeView: View {
     let store: BatteryStore
 
     var body: some View {
         let notice = store.notice
-        // Pill-sized, like the volume HUD (your report, 2026-10-29): the symbol says what happened (bolt: charging,
-        // plug: paused, check: full; Low Power Mode: the battery's colour), the words are for VoiceOver.
-        HStack(spacing: 6) {
-            if let symbol = Self.leadingSymbol(notice) {
-                Image(systemName: symbol)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(tint)
-            }
-            Spacer(minLength: 4)
-            if let state = store.state {
-                Text("\(Int((state.level * 100).rounded()))%")
-                    .font(.system(size: 13, weight: .semibold))
-                    .monospacedDigit()
-                Image(systemName: state.symbolName(charging: notice == .pluggedIn(charging: true) || state.power == .charging))
-                    .font(.system(size: 15, weight: .regular))
-                    .foregroundStyle(tint)
-                    .symbolEffect(.bounce, value: store.noticeCount)  // plays once per notice, then idles
-            }
+        TwoLineNotice(symbol: Self.leadingSymbol(notice) ?? store.state?.symbolName ?? "battery.100percent",
+                      symbolTint: tint,
+                      caption: Self.caption(notice),
+                      detail: Self.detail(notice, state: store.state),
+                      ring: store.state.map { NoticeRing(level: $0.percent, tint: ringTint($0.percent)) })
+            .symbolEffect(.bounce, value: store.noticeCount)  // plays once per notice, then idles
+            .accessibilityLabel(notice?.title ?? "Battery")
+    }
+
+    static func caption(_ notice: BatteryNotice?) -> String {
+        switch notice {
+        case .pluggedIn(true)?: "Charging"
+        case .pluggedIn(false)?: "Plugged in"
+        case .fullyCharged?: "Fully charged"
+        case .lowPowerMode?: "Low Power Mode"
+        case .lowBattery(let critical)?: critical ? "Battery very low" : "Low battery"
+        case nil: "Battery"
         }
-        .padding(.horizontal, 10)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(notice?.title ?? "Battery")
+    }
+
+    /// "Full by 3:40 PM" once macOS has an estimate (it's still working it out in the first minute: then "On power").
+    static func detail(_ notice: BatteryNotice?, state: BatteryState?, now: Date = .now) -> String {
+        switch notice {
+        case .pluggedIn?:
+            if let minutes = state?.minutesToFull { return "Full by " + Clock.time(now.addingTimeInterval(Double(minutes) * 60)) }
+            return "On power"
+        case .fullyCharged?: return "You can unplug"
+        case .lowPowerMode(let on)?: return on ? "On" : "Off"
+        case .lowBattery(let critical)?:
+            if let minutes = state?.minutesToEmpty { return "About " + Self.duration(minutes) + " left" }
+            return critical ? "Plug in now" : "Plug in soon"
+        case nil: return state.map { "\($0.percent)%" } ?? ""
+        }
+    }
+
+    /// "45 min", "1 h 20 min".
+    static func duration(_ minutes: Int) -> String {
+        minutes < 60 ? "\(minutes) min" : minutes % 60 == 0 ? "\(minutes / 60) h" : "\(minutes / 60) h \(minutes % 60) min"
     }
 
     private var tint: Color {
         switch store.notice {
         case .pluggedIn(true)?, .fullyCharged?: .green
-        case .lowPowerMode(true)?: .yellow
+        case .lowPowerMode(true)?, .lowBattery(false)?: .yellow
+        case .lowBattery(true)?: .red
         default: .primary
+        }
+    }
+
+    private func ringTint(_ level: Int) -> Color {
+        switch store.notice {
+        case .pluggedIn(true)?, .fullyCharged?: .green
+        case .lowPowerMode(true)?, .lowBattery(false)?: .yellow
+        case .lowBattery(true)?: .red
+        default: NoticeRing.tint(for: level)
         }
     }
 
@@ -93,7 +129,7 @@ struct BatteryNoticeView: View {
         case .pluggedIn(true)?: "bolt.fill"
         case .pluggedIn(false)?: "powerplug.fill"
         case .fullyCharged?: "checkmark.circle.fill"
-        case .lowPowerMode?, nil: nil
+        case .lowPowerMode?, .lowBattery?, nil: nil  // the battery's own symbol, tinted
         }
     }
 }

@@ -58,7 +58,9 @@ public final class HeadphonesStore {
             if enabled, !disconnected, island.hasGlance(.headphones) { battery = connection.battery }
             return
         }
-        let device = connection.battery.name ?? ""
+        // Keyed by device and by connect/disconnect (your report 2026-11-26: buds back 8 s after "Disconnected" were
+        // skipped, because the disconnect notice counted as "shown just now").
+        let device = (connection.battery.name ?? "") + (connection.disconnected ? "|off" : "|on")
         let date = now()
         let recent = !HeadphonesNoticeRules.shows(after: lastShown[device], at: date)
         let show = enabled && !connection.wasConnectedAtStart && !recent
@@ -76,41 +78,38 @@ public final class HeadphonesStore {
 }
 
 /// The notice's look, fed plain values: the island shows it from `HeadphonesStore`, the welcome with an example.
+/// Earbuds v2 (your design 2026-11-25, mockup OK 2026-11-26): the device's own symbol (earbuds, headphones,
+/// AirPods), "Connected" in grey over the name, and one ring: the lower bud's level (the one that runs out first),
+/// or the headphones' one level. No ring when they report none. Yellow under 20%, red at 10% and under.
 struct HeadphonesNoticeContent: View {
     let battery: HeadphonesBattery
     let disconnected: Bool
 
     var body: some View {
-        HStack(spacing: 8) {
-            Image(systemName: battery.symbolName)
-                .font(.system(size: 14, weight: .semibold))
-            Text(battery.name.map(HeadphonesNoticeView.shortName) ?? "Headphones")
-                .font(.system(size: 13, weight: .semibold))
-                .lineLimit(1)
-            Spacer(minLength: 6)
-            HStack(spacing: 8) {
-                if disconnected || !battery.hasLevels {
-                    Text(disconnected ? "Disconnected" : "Connected")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                        .fixedSize()
-                } else {
-                    ForEach(HeadphonesNoticeView.parts(of: battery), id: \.label) { part in
-                        HStack(spacing: 3) {
-                            Text(part.label).foregroundStyle(.secondary)
-                            Text(part.level.map { "\($0)%" } ?? "—").monospacedDigit()
-                        }
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle((part.level ?? 100) < 20 ? Color.red : Color.primary)  // PRD F7: under 20%
-                        .fixedSize()  // levels never wrap; only the name shortens
-                    }
-                }
-            }
-            // Levels that come after the notice (0.14.1) fade in over "Connected"; only this part animates.
+        TwoLineNotice(symbol: battery.symbolName,
+                      caption: disconnected ? "Disconnected" : "Connected",
+                      detail: battery.name.map(HeadphonesNoticeView.shortName) ?? "Headphones",
+                      ring: disconnected ? nil : Self.ringLevel(battery).map { NoticeRing(level: $0, tint: NoticeRing.earbudsTint(for: $0)) })
+            // Levels that come after the notice (0.14.1) fade in; only the ring animates.
             .animation(.easeInOut(duration: 0.2), value: battery.hasLevels)
+            .accessibilityLabel(Self.spoken(battery, disconnected: disconnected))
+    }
+
+    /// The lower of the two buds (the one that runs out first), else the one level a headset reports. The case is
+    /// left out: it's not what's in your ears.
+    static func ringLevel(_ battery: HeadphonesBattery) -> Int? {
+        let buds = [battery.left, battery.right].compactMap { $0 }
+        return buds.min() ?? battery.single
+    }
+
+    /// VoiceOver keeps every part ("AirPods Pro, connected, left 80%, right 70%, case 60%").
+    static func spoken(_ battery: HeadphonesBattery, disconnected: Bool) -> String {
+        let name = battery.name.map(HeadphonesNoticeView.shortName) ?? "Headphones"
+        guard !disconnected else { return "\(name), disconnected" }
+        let parts = HeadphonesNoticeView.parts(of: battery).compactMap { part in
+            part.level.map { "\(part.label == "L" ? "left" : part.label == "R" ? "right" : part.label.lowercased()) \($0)%" }
         }
-        .padding(.horizontal, 12)
-        .accessibilityElement(children: .combine)
+        return ([name, "connected"] + parts).joined(separator: ", ")
     }
 }
 

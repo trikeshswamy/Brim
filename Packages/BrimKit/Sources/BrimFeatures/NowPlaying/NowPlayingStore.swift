@@ -241,6 +241,7 @@ public final class NowPlayingStore {
             blankWait = nil
             systemItem = next
             if let next, let cover = next.artwork { remember(cover, for: next.identity) }
+            if let next, let player = ScriptablePlayer(bundleID: next.sourceBundleIdentifier) { learn(next, of: player) }
             reconsider()
         case .availability(let value):
             availability = value
@@ -267,6 +268,21 @@ public final class NowPlayingStore {
     /// Debug renders only: show `item` as if macOS's Now Playing had reported it.
     public func debugPretend(_ item: NowPlaying) { handle(.item(item)) }
     #endif
+
+    /// What macOS's Now Playing says about Spotify or Music counts as that player's own state too (your repro,
+    /// 2026-11-27): Spotify announces itself only on a change, so with Brim started while Spotify already played, a Dia
+    /// video taking Now Playing and pausing left Brim on the paused tab, not knowing Spotify was still playing.
+    /// The player's own announcements still come first: this only fills a gap or follows a change macOS saw.
+    private func learn(_ item: NowPlaying, of player: ScriptablePlayer) {
+        let state: PlayerAnnouncement.State = item.isPlaying ? .playing : .paused
+        let known = announcements[player]
+        guard known == nil || known?.state != state || known?.identity != item.identity else { return }
+        var learned = PlayerAnnouncement(player: player, state: state, title: item.title, artist: item.artist,
+                                         album: item.album, duration: item.duration, position: item.position(at: now()),
+                                         date: now())
+        if let known, known.identity == item.identity { learned.trackID = known.trackID }  // keeps its cover lookup
+        announcements[player] = learned
+    }
 
     /// Internal so tests can feed announcements directly.
     func handle(_ announcement: PlayerAnnouncement) {

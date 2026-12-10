@@ -33,9 +33,17 @@ public struct CalendarEvent: Equatable, Sendable, Identifiable {
     public var openURL: URL?
     /// Which of your calendars it's in (`CalendarSource.id`): Settings → Calendar can switch a calendar off.
     public var calendarID: String?
+    /// Calendar v2's 🗑 (your pick, 2026-11-25): only your own events, in a calendar you can change, with nobody
+    /// invited (deleting one of those would cancel it for everyone; that stays in Apple's Calendar app).
+    public var canDelete: Bool
+    /// A Reminders item due that day (Calendar v2, 2026-11-26: so reminders can be deleted too); start = end = due.
+    /// Only the day list shows these: they never count as your next event and never remind you.
+    public var isReminder: Bool
 
     public init(id: String, title: String, start: Date, end: Date, isAllDay: Bool = false, declined: Bool = false,
-                color: CalendarColor = .fallback, meetingURL: URL? = nil, openURL: URL? = nil, calendarID: String? = nil) {
+                color: CalendarColor = .fallback, meetingURL: URL? = nil, openURL: URL? = nil, calendarID: String? = nil,
+                canDelete: Bool = false, isReminder: Bool = false) {
+        self.isReminder = isReminder
         self.id = id
         self.title = title
         self.start = start
@@ -46,6 +54,7 @@ public struct CalendarEvent: Equatable, Sendable, Identifiable {
         self.meetingURL = meetingURL
         self.openURL = openURL
         self.calendarID = calendarID
+        self.canDelete = canDelete
     }
 
     /// Apple's Calendar app showing one event, from the event's calendar item identifier: `ical://ekevent/<id>`, the
@@ -129,6 +138,71 @@ public enum CalendarRules {
         return rest == 0 ? "in \(hours) h" : "in \(hours) h \(rest) min"
     }
 
+    /// Calendar v2's ‹ › arrows: one day's timed events you haven't declined, in order, including ones that started the
+    /// day before and run into it.
+    public static func dayAgenda(in events: [CalendarEvent], day: Date, calendar: Calendar = .current) -> [CalendarEvent] {
+        let start = calendar.startOfDay(for: day)
+        guard let end = calendar.date(byAdding: .day, value: 1, to: start) else { return [] }
+        return events.filter { counts($0) && $0.start < end && $0.end > start }.sorted { $0.start < $1.start }
+    }
+
+    /// The day row's name: "Today", otherwise the date, "Thu 26 Nov" (your pick, 2026-11-25: Tomorrow and Yesterday
+    /// show their dates too; the corner already says today's).
+    public static func dayLabel(_ day: Date, today: Date, calendar: Calendar = .current, locale: Locale = .current) -> String {
+        calendar.isDate(day, inSameDayAs: today) ? "Today" : shortDate(day, calendar: calendar, locale: locale)
+    }
+
+    /// What VoiceOver says for the day row: "Tomorrow, Thu 26 Nov" (the relative word still helps when it's heard).
+    public static func daySpoken(_ day: Date, today: Date, calendar: Calendar = .current, locale: Locale = .current) -> String {
+        let a = calendar.startOfDay(for: today), b = calendar.startOfDay(for: day)
+        let date = shortDate(day, calendar: calendar, locale: locale)
+        switch calendar.dateComponents([.day], from: a, to: b).day ?? 0 {
+        case 0: return "Today, \(date)"
+        case 1: return "Tomorrow, \(date)"
+        case -1: return "Yesterday, \(date)"
+        default: return date
+        }
+    }
+
+    /// The Calendar corner's red line under the time: "WED 25 NOV" (your pick, 2026-11-25: the month, no week number).
+    public static func cornerDate(_ date: Date, calendar: Calendar = .current, locale: Locale = .current) -> String {
+        shortDate(date, calendar: calendar, locale: locale).uppercased(with: locale)
+    }
+
+    /// "Wed 25 Nov": always weekday, day, month, in that order and without commas (your pick), whatever the Mac's
+    /// region would order them ("Wed, Nov 25" in the US). The words are the region's language.
+    static func shortDate(_ date: Date, calendar: Calendar, locale: Locale) -> String {
+        func part(_ style: Date.FormatStyle) -> String { date.formatted(style) }
+        let base = Date.FormatStyle(locale: locale, calendar: calendar, timeZone: calendar.timeZone)
+        let weekday = part(base.weekday(.abbreviated)).trimmingCharacters(in: .punctuationCharacters)
+        let month = part(base.month(.abbreviated)).trimmingCharacters(in: .punctuationCharacters)
+        return "\(weekday) \(calendar.component(.day, from: date)) \(month)"
+    }
+
+    /// An event's time as a range, AM/PM said once when both share it: "3:00 – 4:00 PM", "11:00 PM – 1:00 AM",
+    /// "15:00 – 16:00" (Calendar v2, your pick 2026-11-25: the end time instead of "until").
+    @MainActor
+    public static func timeRange(_ start: Date, _ end: Date, calendar: Calendar = .autoupdatingCurrent) -> String {
+        timeRange(Clock.time(start, calendar: calendar), Clock.time(end, calendar: calendar))
+    }
+
+    static func timeRange(_ start: String, _ end: String) -> String {
+        let gaps: Set<Character> = [" ", "\u{202F}", "\u{00A0}"]
+        if let i = start.lastIndex(where: { gaps.contains($0) }), let j = end.lastIndex(where: { gaps.contains($0) }) {
+            let a = start[start.index(after: i)...], b = end[end.index(after: j)...]
+            if a == b, !a.isEmpty, a.allSatisfy({ !$0.isNumber }) { return String(start[..<i]) + " – " + end }
+        }
+        return start + " – " + end
+    }
+
+    /// A two-finger swipe on the Calendar's events (2026-11-25): fingers left = the next day, right = the day before,
+    /// like Apple's Calendar. `dx` is how far the fingers moved (points, right +), `speed` their speed as they lifted.
+    /// A short slow nudge does nothing.
+    public static func daySwipe(dx: Double, speed: Double) -> Int {
+        guard abs(dx) >= 40 || (abs(dx) >= 12 && abs(speed) >= 400) else { return 0 }
+        return dx < 0 ? 1 : -1
+    }
+
     /// The next reminder: 5 minutes before each upcoming event, soonest first, skipping ones already shown.
     /// An event already inside those 5 minutes (just added, or Brim just started) reminds you straight away.
     public static func nextReminder(in events: [CalendarEvent], now: Date, shown: Set<String>) -> (event: CalendarEvent, at: Date)? {
@@ -146,9 +220,31 @@ public protocol CalendarService: AnyObject {
     func requestAccess() async -> Bool
     /// Today's events, plus any still running from yesterday, from every calendar.
     func eventsToday() -> [CalendarEvent]
+    /// One whole day's events (Calendar v2's ‹ › arrows), including ones running into it from the day before.
+    func events(on day: Date) -> [CalendarEvent]
     /// Your calendars, for Settings → Calendar (empty without access).
     func calendars() -> [CalendarSource]
     /// Something changed: an event, the day, the time zone, or the Mac woke up.
     var changes: AsyncStream<Void> { get }
     func start()
+    /// Deletes this one event (a repeating event: only this time). False when it couldn't (then it's still there).
+    func delete(_ event: CalendarEvent) async -> Bool
+    /// Reminders due that day and not done yet (none without Reminders access; it never asks).
+    func reminders(on day: Date) async -> [CalendarEvent]
+    /// Ticks a reminder done in Apple's Reminders. False when it couldn't (then it stays as it was).
+    func complete(_ reminder: CalendarEvent) async -> Bool
+}
+
+public extension CalendarService {
+    /// Services without Reminders (fakes, the site capture).
+    func reminders(on day: Date) async -> [CalendarEvent] { [] }
+    func complete(_ reminder: CalendarEvent) async -> Bool { false }
+
+    /// Services that can't change your calendars (the site capture): nothing is deleted.
+    func delete(_ event: CalendarEvent) async -> Bool { false }
+
+    /// Services that only know today (fakes, the site capture): today's events on today, nothing on other days.
+    func events(on day: Date) -> [CalendarEvent] {
+        Calendar.current.isDateInToday(day) ? eventsToday() : []
+    }
 }

@@ -73,8 +73,8 @@ Right-click the island → Quit Brim, then drag Brim from Applications to the Tr
 Swift 6, SwiftUI and AppKit, updates by [Sparkle](https://sparkle-project.org). Needs Xcode 26 on an Apple silicon Mac.
 
 ```sh
-scripts/check.sh        # builds Brim and runs every test
-open build/Brim.app
+scripts/check.sh        # runs every test and builds "Brim Dev", a copy with its own settings
+open "build/Brim Dev.app"
 ```
 
 Pull requests with bug fixes are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md).

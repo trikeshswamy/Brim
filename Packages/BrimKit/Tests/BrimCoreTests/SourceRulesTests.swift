@@ -178,6 +178,18 @@ struct AudioOutputTests {
         #expect(AudioOutput.kind(transport: "hdmi", name: "LG TV") == .display)
         #expect(AudioOutput.kind(transport: "airp", name: "Living Room") == .airPlay)
     }
+
+    @Test func budsShowEarbudsNotASpeaker() {
+        // Yours (2026-11-26): the Music tab showed a speaker for these.
+        let buds = AudioOutput.kind(transport: "blue", name: "OnePlus Nord Buds 3r")
+        #expect(buds == .earbuds)
+        #expect(AudioOutput(id: 1, name: "OnePlus Nord Buds 3r", kind: buds).symbolName == "earbuds")
+        #expect(AudioOutput.kind(transport: "blue", name: "WH-1000XM5", bluetoothMinor: 6) == .headphones)
+        #expect(AudioOutput.kind(transport: "blue", name: "JBL Flip 6", bluetoothMinor: 5) == .speaker)
+        #expect(AudioOutput.kind(transport: "blue", name: "Mystery", bluetoothMinor: 1) == .earbuds)
+        #expect(AudioOutput(id: 1, name: "Mystery", kind: .bluetooth).symbolName == "headphones")
+        #expect(HeadphonesBattery(name: "Galaxy Buds2", single: 80).symbolName == "earbuds")
+    }
 }
 
 struct BatteryTests {
@@ -221,11 +233,12 @@ struct BatteryTests {
 
 struct HeadphonesNoticeRulesTests {
     /// Your 3-day check (2026-10-05): earbuds re-announced themselves every 3–15 min; 93 notices in 1.5 days.
-    @Test func oneNoticePerDevicePerHalfHour() {
+    @Test func everyConnectShowsExceptABlip() {
+        // Your ask (2026-11-26): every time you connect (was once per half hour).
         let t0 = Date()
-        #expect(HeadphonesNoticeRules.shows(after: nil, at: t0))                             // first time: shows
-        #expect(!HeadphonesNoticeRules.shows(after: t0, at: t0.addingTimeInterval(10 * 60))) // 10 min later: quiet
-        #expect(HeadphonesNoticeRules.shows(after: t0, at: t0.addingTimeInterval(31 * 60)))  // after half an hour: shows
+        #expect(HeadphonesNoticeRules.shows(after: nil, at: t0))                          // first time: shows
+        #expect(!HeadphonesNoticeRules.shows(after: t0, at: t0.addingTimeInterval(5)))    // a Bluetooth blip: quiet
+        #expect(HeadphonesNoticeRules.shows(after: t0, at: t0.addingTimeInterval(60)))    // a minute later: shows
     }
 }
 
@@ -262,5 +275,54 @@ struct HeadphonesTests {
         #expect(pods?.name == nil)
         #expect(pods?.symbolName == "airpods")
         #expect(HeadphonesBattery(single: 70).symbolName == "headphones")
+    }
+}
+
+/// Low battery on the Mac (your ask, 2026-11-26): 20% yellow, 10% red, once each while on battery.
+struct LowBatteryTests {
+    private func on(_ percent: Double, plugged: Bool = false) -> BatteryState {
+        BatteryState(level: percent / 100, power: plugged ? .charging : .battery, lowPowerMode: false)
+    }
+
+    @Test func twentyThenTen() {
+        #expect(BatteryNotice.notice(from: on(21), to: on(20)) == .lowBattery(critical: false))
+        #expect(BatteryNotice.notice(from: on(20), to: on(19)) == nil)            // once
+        #expect(BatteryNotice.notice(from: on(11), to: on(10)) == .lowBattery(critical: true))
+        #expect(BatteryNotice.notice(from: on(10), to: on(9)) == nil)
+        #expect(BatteryNotice.notice(from: on(22), to: on(9)) == .lowBattery(critical: true))  // a big drop: the red one
+    }
+
+    @Test func pluggedInOrRisingIsQuiet() {
+        #expect(BatteryNotice.notice(from: on(21, plugged: true), to: on(20, plugged: true)) == nil)
+        #expect(BatteryNotice.notice(from: on(19), to: on(20)) == nil)
+        // Charged back above 20, unplugged, going down again: it tells you again.
+        #expect(BatteryNotice.notice(from: on(21), to: on(20)) == .lowBattery(critical: false))
+    }
+
+    @Test func timeLeftIsReadOnlyOnBattery() {
+        let left = BatteryState.from(state: "Battery Power", isCharging: false, isCharged: false, current: 20, max: 100,
+                                     lowPowerMode: false, timeToEmpty: 45)
+        #expect(left.minutesToEmpty == 45)
+        let calculating = BatteryState.from(state: "Battery Power", isCharging: false, isCharged: false, current: 20,
+                                            max: 100, lowPowerMode: false, timeToEmpty: -1)
+        #expect(calculating.minutesToEmpty == nil)
+    }
+}
+
+/// Your Nord Buds' battery from macOS's power-source list (2026-11-27), as macOS reported it.
+struct AccessoryPowerSourceTests {
+    @Test func readsTheBudsAndNothingElse() {
+        let sources: [[String: Any]] = [
+            ["Name": "InternalBattery-0", "Type": "InternalBattery", "Transport Type": "Internal",
+             "Current Capacity": 90, "Max Capacity": 100],
+            ["Name": "OnePlus Nord Buds 3r", "Type": "Accessory Source", "Transport Type": "Bluetooth",
+             "Current Capacity": 100, "Max Capacity": 100],
+        ]
+        #expect(AccessoryPowerSourceRules.level(named: "OnePlus Nord Buds 3r", in: sources) == 100)
+        #expect(AccessoryPowerSourceRules.level(named: "AirPods Pro", in: sources) == nil)   // not listed
+        #expect(AccessoryPowerSourceRules.level(named: "InternalBattery-0", in: sources) == nil)  // the Mac's own: never
+        let half: [[String: Any]] = [["Name": "Buds", "Type": "Accessory Source", "Transport Type": "Bluetooth",
+                                      "Current Capacity": 35, "Max Capacity": 70]]
+        #expect(AccessoryPowerSourceRules.level(named: "Buds", in: half) == 50)
     }
 }

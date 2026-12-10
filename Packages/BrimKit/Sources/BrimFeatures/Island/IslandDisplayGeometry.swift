@@ -1,3 +1,4 @@
+import BrimCore
 import CoreGraphics
 import Observation
 
@@ -12,13 +13,16 @@ public struct IslandDisplayGeometry: Equatable, Sendable {
     /// The top safe-area inset reported by macOS, in screen points.
     public var topSafeInset: CGFloat
     public var backingScale: CGFloat
+    /// The menu bar's height (screen top minus the visible frame's top); 0 while it's hidden.
+    public var menuBarHeight: CGFloat
 
     public init(screenSize: CGSize = CGSize(width: 1440, height: 900), notchWidth: CGFloat? = nil,
-                topSafeInset: CGFloat = 0, backingScale: CGFloat = 2) {
+                topSafeInset: CGFloat = 0, backingScale: CGFloat = 2, menuBarHeight: CGFloat = 0) {
         self.screenSize = screenSize
         self.notchWidth = notchWidth
         self.topSafeInset = topSafeInset
         self.backingScale = backingScale
+        self.menuBarHeight = menuBarHeight
     }
 
     public static let reference = IslandDisplayGeometry(notchWidth: 185)
@@ -31,6 +35,17 @@ public struct IslandDisplayGeometry: Equatable, Sendable {
         isNotched ? max(0, topSafeInset) : 0
     }
 
+    /// Where the island's window starts, down from the screen's top edge. The Notch look on a notched display starts
+    /// at the edge: the camera housing becomes the top of the island's shape, and its content sits under the camera
+    /// (`IslandMetrics.cameraBand`). Your pick, 2026-12-10, on the MacBook Air M5: it used to hang below the notch.
+    /// Liquid Glass and Black Pill float, so they keep starting under the camera housing.
+    public func panelTopInset(for appearance: IslandAppearance) -> CGFloat {
+        appearance == .black && hasCameraHousing ? 0 : islandTopInset
+    }
+
+    /// A real camera housing at the top: a notch width and a top safe area. The one test every notch rule uses.
+    public var hasCameraHousing: Bool { isNotched && topSafeInset > 0 }
+
     /// The Black appearance follows the reported notch width. The fallback keeps existing previews stable when no
     /// live screen is available.
     public var blackPillWidth: CGFloat {
@@ -40,7 +55,9 @@ public struct IslandDisplayGeometry: Equatable, Sendable {
     /// Open content should never be wider than the screen's usable top area. Current MacBooks all have ample room for
     /// the design width; the lower bound protects the layout on a small or heavily scaled display.
     public var expandedWidth: CGFloat {
-        min(380, max(280, screenSize.width - 48))  // 380 (was 420): closer to Apple's island proportions (your pick, 2026-10-30)
+        // 340 (was 360, 380, 420): your calls, 2026-11-24, after Droppy (284) side by side: "not too short or too
+        // big", then "a touch tighter and rounder". 300 couldn't fit the Calendar header or Quick add's day chips.
+        min(340, max(280, screenSize.width - 48))
     }
 }
 

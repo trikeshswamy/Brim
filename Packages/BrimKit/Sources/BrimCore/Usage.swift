@@ -29,6 +29,7 @@ extension IslandActivity.Kind {
         case .timer: "timer"
         case .timerNotice: "timerNotice"
         case .timerDone: "timesUp"
+        case .claude: "claude"
         case .keepAwake: "keepAwake"
         case .resting: "resting"
         }

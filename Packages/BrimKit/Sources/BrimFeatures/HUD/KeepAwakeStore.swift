@@ -71,7 +71,7 @@ public final class KeepAwakeStore {
     public var status: String {
         guard isOn else { return "Keep your Mac awake" }
         guard let period else { return "Keeping your Mac awake until you stop it" }
-        return "Keeping your Mac awake until \(period.until.formatted(date: .omitted, time: .shortened))"
+        return "Keeping your Mac awake until \(Clock.time(period.until))"
     }
 
     /// One wake-up at the end, never a repeating timer. `Task.sleep` counts on the continuous clock, which keeps
@@ -126,8 +126,18 @@ struct KeepAwakeRing: View {
 /// The small coffee pill when keep-awake is the only thing resting.
 struct KeepAwakePillView: View {
     var store: KeepAwakeStore?
+    @Environment(\.islandWings) private var wings
 
     var body: some View {
+        if let wings {
+            // Notched Notch look: the cup in the left wing (your pick, 2026-12-10); the right wing stays black.
+            WingRow(wings: wings) { ring } right: { EmptyView() }
+        } else {
+            ring
+        }
+    }
+
+    private var ring: some View {
         KeepAwakeRing(period: store?.period, cupSize: 14)
             .frame(width: 26, height: 26)
             .accessibilityLabel(store?.status ?? "Keeping your Mac awake")

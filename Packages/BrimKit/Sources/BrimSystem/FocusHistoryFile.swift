@@ -8,7 +8,7 @@ public actor FocusHistoryFile: FocusHistoryService {
 
     public init(url: URL? = nil) {
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        self.url = url ?? support.appendingPathComponent("Brim/focus-history.jsonl")
+        self.url = url ?? support.appendingPathComponent("\(AppIdentity.supportFolderName())/focus-history.jsonl")
     }
 
     public func load() async -> [FocusSession] {

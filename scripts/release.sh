@@ -10,9 +10,29 @@
 #   4. build/release/appcast.xml for in-app updates (Sparkle): the disk image signed with the EdDSA key in your
 #      keychain (made once with Sparkle's generate_keys; it never leaves this Mac). Attach appcast.xml and the .dmg to
 #      the release tagged v<version> on the public repo: Brim reads releases/latest/download/appcast.xml.
+#   5. Beta and gradual updates (2026-11-18): the feed on the latest normal release is the only one Brim reads, so
+#      the new version is merged into what's live (scripts/appcast-merge.py; the live feed is saved first).
+#        scripts/release.sh          a normal version, reaching everyone over ~7 days (Sparkle's phased rollout)
+#        scripts/release.sh --now    a normal version for everyone at once (an urgent fix)
+#        scripts/release.sh --beta   tagged beta: only Brims with Settings → About → Get beta updates see it
+#      It prints the exact gh commands; it publishes nothing itself.
 # Run it in the public copy (scripts/export-public.sh), so private parts stay out.
 set -euo pipefail
 cd "${0:A:h}/.."
+mode=normal
+case "${1:-}" in
+  "") ;;
+  --now) mode=now ;;
+  --beta) mode=beta ;;
+  *) echo "✘ Unknown option $1 (use --now or --beta)"; exit 1 ;;
+esac
+# One day per group: Sparkle splits users into 7 groups, the last gets it on day 7. Manual checks skip the wait.
+rollout_seconds=86400
+# Tests only: BRIM_LIVE_FEED (a feed on this Mac) and BRIM_ED_KEY_FILE (a throwaway key, never the real one).
+live_feed=${BRIM_LIVE_FEED:-https://github.com/trikeshswamy/Brim/releases/latest/download/appcast.xml}
+key_options=()
+[[ -n "${BRIM_ED_KEY_FILE:-}" ]] && key_options=(--ed-key-file "$BRIM_ED_KEY_FILE")
+python3 -I scripts/appcast-merge.py --self-test
 identity="${BRIM_RELEASE_IDENTITY:-Brim Open Source}"
 security find-identity -p codesigning | grep -qF "\"$identity\"" \
   || { echo "✘ No \"$identity\" certificate in your keychain: import your backup (Certificates.p12) first."; exit 1; }
@@ -69,10 +89,33 @@ tools=build/ReleaseData/SourcePackages/artifacts/sparkle/Sparkle/bin
 updates=build/release/updates-$version
 mkdir -p "$updates"
 cp "$dmg" "$updates/"
+feed_options=()
+case $mode in
+  normal) feed_options=(--phased-rollout-interval $rollout_seconds) ;;
+  beta) feed_options=(--channel beta) ;;
+esac
+rm -f build/release/appcast-new.xml
 "$tools/generate_appcast" --download-url-prefix "https://github.com/trikeshswamy/Brim/releases/download/v$version/" \
-  -o build/release/appcast.xml "$updates"
+  "${feed_options[@]}" "${key_options[@]}" -o build/release/appcast-new.xml "$updates"
+# What's live now, kept as the way back, then the new version merged into it.
+curl -fsSL "$live_feed" -o build/release/appcast-live.xml
+merge_mode=normal; [[ $mode == beta ]] && merge_mode=beta
+python3 -I scripts/appcast-merge.py $merge_mode build/release/appcast-live.xml build/release/appcast-new.xml \
+  build/release/appcast.xml
+live_tag=v$(python3 -I -c 'import re,sys; t=open(sys.argv[1]).read(); print(next(v for i in re.findall(r"<item>.*?</item>", t, re.S) if "<sparkle:channel>" not in i for v in re.findall(r"<sparkle:shortVersionString>(.*?)</", i)))' build/release/appcast-live.xml)
 # The same disk image under a name that never changes, so the site's Download button can always point to
 # releases/latest/download/Brim.dmg (a versioned name can't be "latest").
 cp "$dmg" build/release/Brim.dmg
 (cd build/release && shasum -a 256 Brim.dmg > Brim.dmg.sha256)
-echo "✓ Attach to the release v$version: build/release/appcast.xml, Brim.dmg, Brim.dmg.sha256, $dmg"
+echo
+if [[ $mode == beta ]]; then
+  echo "✓ Beta $version. Publish (pre-release: the site's Download and normal users never get it):"
+  echo "  gh release create v$version --prerelease --title 'Brim $version (beta)' $dmg $dmg.sha256"
+  echo "  gh release upload $live_tag build/release/appcast.xml --clobber"
+  echo "Way back (beta out of the feed): cp build/release/appcast-live.xml build/release/appcast.xml, then the upload line again."
+else
+  [[ $mode == now ]] && reach="everyone at once" || reach="everyone over ~7 days"
+  echo "✓ Brim $version, $reach. Publish:"
+  echo "  gh release create v$version --latest --title 'Brim $version' build/release/appcast.xml build/release/Brim.dmg build/release/Brim.dmg.sha256 $dmg $dmg.sha256"
+  echo "Way back: gh release edit $live_tag --latest (the feed and Download go back to $live_tag), then fix and ship again."
+fi

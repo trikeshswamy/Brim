@@ -54,6 +54,8 @@ public struct IslandActivity: Equatable, Sendable {
         case timerNotice
         /// "Time's up": stays until you stop it, 30 s at most (F9).
         case timerDone
+        /// "Claude is done" / "Claude needs you" (your pick, 2026-11-23): a Claude Code session in another app.
+        case claude
         /// Keep-awake is on and nothing else rests: a small coffee pill (F11). Never an activity.
         case keepAwake
         /// Nothing plays and nothing else rests: Brim asleep, a small pill with closed eyes, so it never vanishes
@@ -73,7 +75,7 @@ public struct IslandActivity: Equatable, Sendable {
     /// later, so those two don't wait.
     public var waitsForTurn: Bool {
         switch kind {
-        case .battery, .headphones, .calendar, .timerNotice, .timerDone: true
+        case .battery, .headphones, .calendar, .timerNotice, .timerDone, .claude: true
         case .hud, .nowPlaying, .keptMusic, .timer, .keepAwake, .resting: false
         }
     }
@@ -98,6 +100,12 @@ public struct IslandActivity: Equatable, Sendable {
     /// P-4 (PRD F8): "Class · in 5 min" + Join, for 6 s. Above device notices, below the HUD.
     public static func calendar(at date: Date) -> IslandActivity {
         IslandActivity(kind: .calendar, priority: 70, start: date, duration: 6)
+    }
+
+    /// "Claude is done" for 4 s; "Claude needs you" for 8 s and a step higher, since Claude is stuck until you look.
+    /// Below a class reminder, above the timer's "5 min left" (2026-11-23).
+    public static func claude(at date: Date, needsYou: Bool) -> IslandActivity {
+        IslandActivity(kind: .claude, priority: needsYou ? 68 : 66, start: date, duration: needsYou ? 8 : 4)
     }
 
     /// PRD F9: "5 min left" and "1 min left", 3 s each.
@@ -317,7 +325,8 @@ extension IslandActivity.Kind {
     public var getsThroughFocus: Bool {
         switch self {
         case .calendar, .timerDone, .hud: true
-        case .nowPlaying, .battery, .headphones, .timerNotice, .keptMusic, .timer, .keepAwake, .resting: false
+        // Claude too (Focus means quiet, decision 11): you see it when the Focus ends or you look at Claude.
+        case .nowPlaying, .battery, .headphones, .timerNotice, .keptMusic, .timer, .keepAwake, .resting, .claude: false
         }
     }
 }

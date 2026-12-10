@@ -16,22 +16,34 @@ public struct BatteryState: Equatable, Sendable {
     public var level: Double
     public var power: Power
     public var lowPowerMode: Bool
+    /// macOS's "time to full" while charging, in minutes; nil while it's still working it out (the first minute or so).
+    public var minutesToFull: Int?
+    /// macOS's "time left" on battery, in minutes; nil while it's working it out.
+    public var minutesToEmpty: Int?
 
-    public init(level: Double, power: Power, lowPowerMode: Bool) {
+    public init(level: Double, power: Power, lowPowerMode: Bool, minutesToFull: Int? = nil, minutesToEmpty: Int? = nil) {
         self.level = level
         self.power = power
         self.lowPowerMode = lowPowerMode
+        self.minutesToFull = minutesToFull
+        self.minutesToEmpty = minutesToEmpty
     }
 
     public var isPluggedIn: Bool { power != .battery }
 
     /// From IOKit's power-source keys: "Power Source State", "Is Charging", "Is Charged", capacities, "LPM Active".
     public static func from(state: String?, isCharging: Bool, isCharged: Bool, current: Double, max: Double,
-                            lowPowerMode: Bool) -> BatteryState {
+                            lowPowerMode: Bool, timeToFull: Int? = nil, timeToEmpty: Int? = nil) -> BatteryState {
         let level = max > 0 ? min(Swift.max(current / max, 0), 1) : 0
         let power: Power = state != "AC Power" ? .battery : isCharged ? .charged : isCharging ? .charging : .notCharging
-        return BatteryState(level: level, power: power, lowPowerMode: lowPowerMode)
+        // -1 = "still calculating"; 0 once full. Only a real estimate while charging (or on battery) counts.
+        let minutes = power == .charging ? timeToFull.flatMap { $0 > 0 ? $0 : nil } : nil
+        let left = power == .battery ? timeToEmpty.flatMap { $0 > 0 ? $0 : nil } : nil
+        return BatteryState(level: level, power: power, lowPowerMode: lowPowerMode, minutesToFull: minutes, minutesToEmpty: left)
     }
+
+    /// The level as the ring shows it: 0…100.
+    public var percent: Int { Int((level * 100).rounded()) }
 
     /// iPhone-style battery symbol for the level (a bolt while charging).
     public var symbolName: String { symbolName(charging: power == .charging) }
@@ -49,6 +61,9 @@ public enum BatteryNotice: Equatable, Sendable {
     case pluggedIn(charging: Bool)
     case fullyCharged
     case lowPowerMode(on: Bool)
+    /// On battery, going down to 20% (`critical` false, yellow) or 10% (true, red); once each, like iPhone's
+    /// (your ask, 2026-11-26). Charging back above resets them.
+    case lowBattery(critical: Bool)
 
     /// Compares two readings; the first reading at launch is quiet. Plugging in wins over the rest (its words:
     /// `PlugInRules`).
@@ -57,6 +72,8 @@ public enum BatteryNotice: Equatable, Sendable {
         if !old.isPluggedIn, new.isPluggedIn { return .pluggedIn(charging: new.power == .charging) }
         if old.lowPowerMode != new.lowPowerMode { return .lowPowerMode(on: new.lowPowerMode) }
         if old.power != .charged, new.power == .charged { return .fullyCharged }
+        if !new.isPluggedIn, old.percent > 10, new.percent <= 10 { return .lowBattery(critical: true) }
+        if !new.isPluggedIn, old.percent > 20, new.percent <= 20 { return .lowBattery(critical: false) }
         return nil
     }
 
@@ -66,6 +83,7 @@ public enum BatteryNotice: Equatable, Sendable {
         case .pluggedIn(let charging): charging ? "Charging" : "Plugged In"
         case .fullyCharged: "Fully Charged"
         case .lowPowerMode(let on): on ? "Low Power Mode On" : "Low Power Mode Off"
+        case .lowBattery(let critical): critical ? "Battery Very Low" : "Low Battery"
         }
     }
 }

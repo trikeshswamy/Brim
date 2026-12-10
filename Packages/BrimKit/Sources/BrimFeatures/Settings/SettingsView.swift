@@ -24,6 +24,8 @@ public struct SettingsView: View {
     private let showWelcome: (() -> Void)?
     private let checkForUpdates: (() -> Void)?
     @State private var diagnosticsCopied = false
+    /// Beta updates (2026-11-18): read by Brim's updater at every check (`UpdateChannels`).
+    @AppStorage(UpdateChannels.betaKey) private var betaUpdates = false
     /// A page ("island") or a search result ("island|Keep music visible").
     @State private var selection: String? = SettingsPage.general.rawValue
     @State private var query = ""
@@ -92,6 +94,9 @@ public struct SettingsView: View {
         switch page ?? .general {
         case .general:
             Section("General") {
+                Picker("Clock", selection: $island.clockFormat) {
+                    ForEach(ClockFormat.allCases, id: \.self) { Text($0.title).tag($0) }
+                }
                 Toggle("Open Brim at login", isOn: Binding(
                     get: { settings.launchAtLogin != .off },
                     set: { settings.setLaunchAtLogin($0) }
@@ -218,6 +223,11 @@ public struct SettingsView: View {
                 Text("Short notices when you plug in, and when AirPods connect.")
             }
             .onAppear { headphones?.refreshAvailability() }
+            Section {
+                Toggle("Claude Code", isOn: $island.claudeNotices)
+            } footer: {
+                Text("Turn on to see when Claude is done or needs you, while you're in another app.")
+            }
         case .calendar:
             Section {
                 Toggle("Show your next event", isOn: $island.calendarEnabled)
@@ -230,11 +240,21 @@ public struct SettingsView: View {
                 Text("Shows your next event, and reminds you 5 minutes before.")
             }
             .onAppear { calendar?.refresh() }
+            Section {
+                Toggle("Quick add", isOn: $island.quickAdd)
+            } footer: {
+                Text("Turn on for a + in the Calendar tab: type \"call mom 5pm\" to add a reminder or an event.")
+            }
             if let calendar, island.calendarEnabled, !calendar.calendars.isEmpty {
                 calendarsSection(calendar)
             }
         case .timers:
             if let focus { focusLabelsSection(focus) }
+            Section {
+                Toggle("After Focus, ask what you got done", isOn: $island.focusCard)
+            } footer: {
+                Text("Turn on for a short card in the Timers tab after each Focus session: what you got done and your energy. It shows in Today's details.")
+            }
         case .keyboard:
             keyboardPage
         case .permissions:
@@ -253,6 +273,9 @@ public struct SettingsView: View {
                         Button("Check for Updates…", action: checkForUpdates)
                     }
                     Text("Checks once a day. Always asks before installing.")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Toggle("Get beta updates", isOn: $betaUpdates)
+                    Text("Turn on to get new versions a few days early. They may have bugs.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Text("Now Playing uses mediaremote-adapter (BSD-3-Clause) by Jonas van den Berg.")
@@ -672,6 +695,16 @@ extension SettingsView {
                 Text("Another app already uses ⌥⌘,, so macOS gave it to that app.")
                     .font(.caption).foregroundStyle(.secondary)
             }
+            Toggle(isOn: $island.quickAddShortcut) {
+                LabeledContent("⌃⌥N") { Text("Add an event or reminder") }
+            }
+            .disabled(!island.quickAdd)
+            if !island.quickAdd {
+                Text("Turn on Quick add in Calendar to use ⌃⌥N.").font(.caption).foregroundStyle(.secondary)
+            } else if island.quickAddShortcut, island.quickAddShortcutTaken {
+                Text("Another app already uses ⌃⌥N, so macOS gave it to that app.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
         } header: {
             Text("From any app")
         } footer: {
@@ -825,13 +858,18 @@ enum SettingsSearch {
         Item(title: "Spotify account", page: .media, keywords: ["spotify", "shuffle", "repeat", "premium", "sign in", "connect", "web api", "cover", "artwork", "favorite", "liked songs", "star"]),
         Item(title: "Battery", page: .notices, keywords: ["charging", "plugged", "power", "low power mode", "full"]),
         Item(title: "AirPods and headphones", page: .notices, keywords: ["airpods", "bluetooth", "battery", "case", "headphones"]),
+        Item(title: "Claude Code", page: .notices, keywords: ["claude", "ai", "done", "finished", "needs you", "permission"]),
+        Item(title: "Clock", page: .general, keywords: ["24-hour", "12-hour", "24 hour", "time format", "am", "pm"]),
+        Item(title: "Quick add", page: .calendar, keywords: ["reminder", "reminders", "add", "new event", "todo", "to-do", "task"]),
         Item(title: "Show your next event", page: .calendar, keywords: ["calendar", "event", "meeting", "class", "join", "next"]),
         Item(title: "Remind me 5 minutes before", page: .calendar, keywords: ["reminder", "alert", "calendar", "meeting", "class"]),
         Item(title: "Calendars", page: .calendar, keywords: ["which calendars", "holidays", "birthdays", "hide", "account", "google", "icloud"]),
         Item(title: "Focus labels", page: .timers, keywords: ["focus", "label", "history", "project", "timer", "session", "work"]),
         Item(title: "Permissions", page: .permissions, keywords: ["privacy", "access", "accessibility", "calendar", "bluetooth", "grant", "permission"]),
+        Item(title: "After Focus, ask what you got done", page: .timers, keywords: ["focus", "card", "note", "energy", "learned", "log", "done"]),
         Item(title: "Now Playing status", page: .about, keywords: ["helper", "diagnostics", "working"]),
         Item(title: "Version", page: .about, keywords: ["about", "build", "credits"]),
+        Item(title: "Get beta updates", page: .about, keywords: ["beta", "updates", "early", "preview"]),
         Item(title: "Help & Feedback", page: .help, keywords: ["help", "faq", "question", "feedback", "bug", "report", "problem", "issue", "how to", "shortcuts", "keyboard", "gestures", "swipe", "tips"]),
         Item(title: "Show Tips Again", page: .help, keywords: ["tips", "hints", "guide", "tutorial", "bubble"]),
     ]

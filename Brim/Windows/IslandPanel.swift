@@ -2,7 +2,8 @@ import AppKit
 import SwiftUI
 
 /// The borderless, see-through window the island is drawn in.
-/// Floats above the menu bar on every Space and never takes keyboard focus from your app.
+/// Floats above the menu bar on every Space and never takes keyboard focus from your app, with one exception:
+/// while Quick add's form is open, after you clicked its + (docs/05-interaction-model.md §4, 2026-11-23).
 final class IslandPanel: NSPanel {
     init(contentRect: NSRect) {
         super.init(contentRect: contentRect, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
@@ -17,7 +18,9 @@ final class IslandPanel: NSPanel {
         allowsToolTipsWhenApplicationIsInactive = true  // Brim is never the active app; without this no hover hint shows
     }
 
-    override var canBecomeKey: Bool { false }
+    /// Only while Quick add's form is open (`IslandWindowController.setTyping`).
+    var takesKeyboard = false
+    override var canBecomeKey: Bool { takesKeyboard }
     override var canBecomeMain: Bool { false }
 }
 

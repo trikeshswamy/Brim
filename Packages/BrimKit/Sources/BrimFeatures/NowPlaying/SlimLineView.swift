@@ -18,11 +18,44 @@ struct SlimLineView: View {
     var calendar: CalendarStore?
     var geometry: IslandDisplayGeometry = .reference
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.islandWings) private var wings
 
     var body: some View {
+        if let wings {
+            // Notched Notch look: the music line and keep-awake dot in the left wing, the countdown in the right.
+            WingRow(wings: wings) {
+                HStack(spacing: 4) {
+                    if marks.left { Circle().fill(Color.orange).frame(width: 4, height: 4) }
+                    if showsLine { Capsule().fill(color).frame(height: 2.5) }
+                }
+                .padding(.horizontal, 10)
+            } right: {
+                if marks.right != nil { countdown(width: wings.wing - 20, height: 2.5) }
+            }
+            .animation(.easeInOut(duration: 0.4), value: tint)
+        } else {
+            line
+        }
+    }
+
+    @ViewBuilder private func countdown(width: CGFloat, height: CGFloat) -> some View {
+        if let countdown = marks.right {
+            TimelineView(.periodic(from: .now, by: 5)) { context in
+                let share = IslandSides.share(of: countdown, timer: timer, calendar: calendar, at: context.date)
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color.orange.opacity(0.3))
+                    Capsule().fill(Color.orange).frame(width: width * share)
+                }
+                .frame(width: width, height: height)
+            }
+            .accessibilityLabel("Countdown running")
+        }
+    }
+
+    private var line: some View {
         let w = IslandMetrics.slimPartWidths(appearance: appearance, geometry: geometry)
         let height: CGFloat = appearance == .black ? 2.5 : 4
-        HStack(spacing: w.gap) {
+        return HStack(spacing: w.gap) {
             if marks.left {
                 Circle().fill(Color.orange).frame(width: w.dot, height: w.dot)
                     .accessibilityLabel("Keeping your Mac awake")

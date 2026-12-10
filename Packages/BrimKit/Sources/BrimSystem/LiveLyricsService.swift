@@ -28,8 +28,8 @@ public actor LiveLyricsService: LyricsService {
         let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         self.init(userAgent: userAgent, session: URLSession(configuration: configuration),
-                  cacheDirectory: caches.appendingPathComponent("com.theojones.Brim/lyrics", isDirectory: true),
-                  choicesDirectory: support.appendingPathComponent("com.theojones.Brim/lyrics-choices", isDirectory: true))
+                  cacheDirectory: caches.appendingPathComponent("\(AppIdentity.reverseDNS())/lyrics", isDirectory: true),
+                  choicesDirectory: support.appendingPathComponent("\(AppIdentity.reverseDNS())/lyrics-choices", isDirectory: true))
     }
 
     /// Tests pass temporary folders.
