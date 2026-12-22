@@ -92,7 +92,7 @@ struct QueueColumn: View {
         }
     }
 
-    private static let list = "queueList"
+    nonisolated private static let list = "queueList"  // read inside geometry closures, off the main actor
 
     private var historyTitle: some View {
         header("History", rule: true) {

@@ -40,7 +40,7 @@ enum AXDump {
             // What VoiceOver also reads: a linked title (a Form's label beside its switch), the placeholder, and for
             // macOS's own window and scroll buttons their kind (close, minimize, …).
             let linked = (get("accessibilityTitleUIElement", "accessibilityTitleUIElement") as? NSObject)
-                .flatMap { $0.responds(to: Selector(("accessibilityValue"))) ? $0.value(forKey: "accessibilityValue") as? String : nil } ?? ""
+                .flatMap { $0.responds(to: #selector(NSAccessibilityProtocol.accessibilityValue)) ? $0.value(forKey: "accessibilityValue") as? String : nil } ?? ""
             let placeholder = get("accessibilityPlaceholderValue", "accessibilityPlaceholderValue") as? String ?? ""
             let subrole = get("accessibilitySubrole", "accessibilitySubrole") as? String ?? ""
             let system = ["AXCloseButton", "AXMinimizeButton", "AXZoomButton", "AXFullScreenButton", "AXIncrementArrow",

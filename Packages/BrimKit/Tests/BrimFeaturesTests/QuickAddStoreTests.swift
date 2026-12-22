@@ -27,6 +27,10 @@ final class FakeQuickAdd: QuickAddService {
         allowed = allowAnswer
         return allowAnswer
     }
+    var notAsked = false
+    func needsAccess(for kind: QuickAddKind) -> Bool { notAsked }
+    var opened: [(String, QuickAddKind)] = []
+    func open(identifier: String, kind: QuickAddKind) { opened.append((identifier, kind)) }
 }
 
 /// Quick add's box (2026-11-23): it saves what the preview says, Undo removes only that, and it never touches your
@@ -38,9 +42,9 @@ struct QuickAddStoreTests {
         return c
     }()
 
-    func store(_ service: FakeQuickAdd) -> QuickAddStore {
+    func store(_ service: FakeQuickAdd, defaults: UserDefaults? = nil) -> QuickAddStore {
         let now = calendar.date(from: DateComponents(year: 2026, month: 11, day: 23, hour: 14))!
-        let store = QuickAddStore(service: service, now: { now }, calendar: { [calendar] in calendar })
+        let store = QuickAddStore(service: service, now: { now }, calendar: { [calendar] in calendar }, defaults: defaults)
         store.undoWindow = .seconds(60)
         return store
     }
@@ -50,10 +54,16 @@ struct QuickAddStoreTests {
         let box = store(service)
         box.open()
         box.text = "call mom 5pm"
-        #expect(box.preview.hasPrefix("Reminder · Today"))
+        #expect(box.preview == "“call” is a to-do · Tab switches")
+        #expect(box.previewShort == "“call” is a to-do")
+        #expect(box.addLabel == "Add reminder ↩")
         await box.submit()
         #expect(service.saved.map(\.title) == ["call mom"])
-        #expect(box.preview.hasPrefix("✓ Added · Reminder · Today"))
+        #expect(box.preview.hasPrefix("✓ Added to Reminders · Today 5:00"))
+        // v5: the box is empty and the form stays for the next one.
+        #expect(box.isOpen && box.text.isEmpty && box.isAdded)
+        box.text = "b"
+        #expect(box.phase == .typing)                  // typing the next one: "✓ Added" steps aside
     }
 
     @Test func undoRemovesOnlyWhatItAdded() async {
@@ -145,7 +155,7 @@ struct QuickAddStoreTests {
         #expect(box.kind == .reminder)
         box.text = "lunch with sam 1-2pm"
         #expect(box.kind == .event)                    // a range: an event, no click needed
-        #expect(box.preview.hasPrefix("Event · "))
+        #expect(box.preview.hasPrefix("It has an end time"))
         box.kind = .reminder                           // your click wins
         box.text = "lunch with sam 1-3pm"
         #expect(box.kind == .reminder)
@@ -160,7 +170,7 @@ struct QuickAddStoreTests {
         let box = store(service)
         box.open()
         box.text = "review 3-4pm @work"
-        #expect(box.preview.hasSuffix("· Work"))
+        #expect(box.destinationLabel == "Work")
         await box.submit()
         #expect(service.saved.first?.title == "review")
         #expect(service.saved.first?.destination == "Work")
@@ -222,5 +232,158 @@ struct QuickAddStoreTests {
         let box = store(FakeQuickAdd())
         box.open()
         #expect(!box.preview.contains("call mom"))     // the box already shows "call mom 5pm"
+    }
+
+    // MARK: v5 (your mockups, 2026-12-11): guess, say why, Tab switches, Brim remembers
+
+    @Test func tabSwitchesAndBrimRemembersTheWord() async throws {
+        let suite = "QuickAddStoreTests.learn.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let service = FakeQuickAdd()
+        let box = store(service, defaults: defaults)
+        box.open()
+        box.text = "pottery 6pm"
+        #expect(box.kind == .reminder)
+        box.toggleKind()                               // Tab
+        #expect(box.kind == .event)
+        #expect(box.preview == "You switched it · Tab switches")
+        await box.submit()
+        #expect(service.saved.last?.kind == .event)
+        #expect(box.preview == "✓ Added. Next time “pottery” starts as an event")
+        // Another day, a new Brim: the word is remembered (on this Mac only).
+        let later = store(service, defaults: defaults)
+        later.open()
+        later.text = "pottery tomorrow 7pm"
+        #expect(later.kind == .event)
+        #expect(later.preview.hasPrefix("You switched “pottery” before"))
+        // Switching back to Brim's own guess forgets it.
+        later.toggleKind()
+        await later.submit()
+        later.text = "pottery 8pm"
+        #expect(later.kind == .reminder)
+    }
+
+    @Test func tabWithNothingTypedDoesNothing() {
+        let box = store(FakeQuickAdd())
+        box.open()
+        box.toggleKind()
+        #expect(box.pickedKind == nil)
+    }
+
+    @Test func undoGivesBackYourWordsAndYourSwitch() async {
+        let service = FakeQuickAdd()
+        let box = store(service)
+        box.open()
+        box.text = "yoga 7am"
+        box.toggleKind()                               // yoga guesses event; switched to reminder
+        #expect(box.kind == .reminder)
+        await box.submit()
+        #expect(box.text.isEmpty)
+        await box.undo()
+        #expect(box.text == "yoga 7am" && box.kind == .reminder && service.removed == ["id-1"])
+    }
+
+    @Test func examplesShowForYourFirstThree() async {
+        let service = FakeQuickAdd()
+        let box = store(service)
+        box.open()
+        #expect(box.showsExamples)
+        box.useExample(QuickAddStore.examples[1])
+        #expect(box.kind == .event && !box.showsExamples)
+        for line in ["a 5pm", "b 6pm", "c 7pm"] {
+            box.text = line
+            await box.submit()
+        }
+        #expect(box.adds == 3 && !box.showsExamples)   // then the empty box shows the preview row instead
+    }
+
+    @Test func theEmptyBoxTeachesTheShortcut() {
+        let box = store(FakeQuickAdd())
+        box.open()
+        #expect(box.preview == "Return adds · Esc closes")
+        box.shortcutName = "⌃⌥N"
+        #expect(box.preview == "⌃⌥N opens this from any app")
+    }
+
+    @Test func theListChipPicksWhereItGoes() async {
+        let service = FakeQuickAdd()
+        service.names = ["Errands", "Home"]
+        let box = store(service)
+        box.open()
+        box.text = "milk"
+        #expect(box.destinationLabel == "Reminders")   // no default name from macOS: the app's name
+        box.openList()
+        #expect(box.choosingList && box.listChoices == ["Errands", "Home"])
+        box.pickList("Errands")
+        #expect(!box.choosingList && box.destinationLabel == "Errands")
+        await box.submit()
+        #expect(service.saved.last?.destination == "Errands")
+        #expect(box.preview.hasPrefix("✓ Added to Errands · "))
+        box.text = "milk"
+        box.pickList("Home")
+        box.kind = .event                              // a list isn't a calendar: back to the default
+        #expect(box.destinationLabel == "Calendar")
+    }
+
+    @Test func theListChipAsksForAccessFirst() {
+        let service = FakeQuickAdd()
+        service.names = ["Errands"]
+        service.allowed = false
+        let box = store(service)
+        box.open()
+        box.text = "milk"
+        box.openList()
+        #expect(box.listNeedsAccess)
+    }
+
+    @Test func theFirstAddSaysMacOSWillAsk() {
+        let service = FakeQuickAdd()
+        service.notAsked = true
+        let box = store(service)
+        box.open()
+        box.text = "call mom"
+        #expect(box.preview == "First one: macOS asks to let Brim use Reminders")
+    }
+
+    @Test func clickingAddedOpensIt() async {
+        let service = FakeQuickAdd()
+        let box = store(service)
+        box.open()
+        box.text = "standup 3-4pm"
+        await box.submit()
+        box.openAdded()
+        #expect(service.opened.map(\.0) == ["id-1"] && service.opened.first?.1 == .event)
+        #expect(!box.isOpen)
+    }
+
+    @Test func aShortTimeForTheRow() {
+        let box = store(FakeQuickAdd())
+        box.open()
+        box.text = "sync 1-2pm"
+        let short = box.shortTimeLabel.lowercased()
+        #expect(short.hasPrefix("1:00") && short.components(separatedBy: "pm").count == 2)   // one PM
+        box.text = "sync 11am-1pm"
+        #expect(box.shortTimeLabel.lowercased().contains("am") && box.shortTimeLabel.lowercased().contains("pm"))
+        box.text = "milk"
+        #expect(box.shortTimeLabel == "No time")
+        box.kind = .event
+        #expect(box.shortTimeLabel == "All day")
+    }
+
+    @Test func escStepsBackOneThingAtATime() {
+        let service = FakeQuickAdd()
+        service.names = ["Home"]
+        let box = store(service)
+        box.open()
+        box.text = "milk"
+        box.openList()
+        box.escape()
+        #expect(box.isOpen && !box.choosingList)
+        box.openDate()
+        box.escape()
+        #expect(box.isOpen && box.editing == nil)
+        box.escape()
+        #expect(!box.isOpen)
     }
 }

@@ -4,35 +4,35 @@ import BrimCore
 
 /// Quick add's form in the island's Calendar tab (v2: inside the island; v3, your mockups 2026-11-23: a month grid
 /// for the day, scroll wheels for the time, Starts / Ends for events). Its height follows `store.formHeight`.
+/// v5 (your mockups, 2026-12-11): the box first; under it the examples (first uses) or one row that says what will be
+/// saved: kind · day · time · list, each a button; then why it's that kind, and "Add reminder ↩".
 struct QuickAddForm: View {
     @Bindable var store: QuickAddStore
     @FocusState private var focused: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {  // 6 (was 8): typing fits the tab's one height, 2026-11-24
-            HStack(spacing: 4) {
-                ForEach(QuickAddKind.allCases, id: \.self) { kind in
-                    Button { store.kind = kind } label: {
-                        Text(kind.title)
-                            .font(.system(size: 12, weight: .semibold))
-                            .padding(.horizontal, 10).padding(.vertical, 3)
-                            .background(Capsule().fill(store.kind == kind ? Color.white.opacity(0.16) : .clear))
-                            .foregroundStyle(store.kind == kind ? .primary : .secondary)
-                            .contentShape(Capsule())
+            if store.editing != nil { pickerHeader }
+            HStack(spacing: 6) {
+                TextField("What do you want to remember?", text: $store.text)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 14))
+                    .padding(.horizontal, 10).padding(.vertical, 6)
+                    .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.white.opacity(0.08)))
+                    .focused($focused)
+                    .disabled(store.phase == .saving)
+                    .onSubmit {
+                        if store.completeMention() { focused = true } else { Task { await store.submit() } }
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityAddTraits(store.kind == kind ? .isSelected : [])
-                }
-                Spacer()
-                // A picker open: No date (reminders) and Done take ✕'s place, top right like a Mac sheet, so the
-                // rows under them fit the 360 pt island (2026-11-23). Esc still steps back.
-                if store.editing != nil {
-                    if store.editing == .date, store.kind == .reminder {
-                        Button(action: store.pickNoDate) { Chip(text: "No date", on: store.dayLabel == "No date") }
-                            .buttonStyle(.plain)
+                    // Tab switches Event ↔ Reminder (with words typed; an empty box lets Tab move on as usual).
+                    .onKeyPress(.tab) {
+                        guard !store.text.isEmpty, store.editing == nil else { return .ignored }
+                        store.toggleKind()
+                        return .handled
                     }
-                    DoneButton(store: store)
-                } else {
+                    .accessibilityLabel("Quick add")
+                    .accessibilityHint("Type what and when, like call mom 5pm. Tab switches reminder or event. Return adds.")
+                if store.editing == nil {
                     Button(action: store.close) {
                         Image(systemName: "xmark").font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
                             .frame(width: 22, height: 22).contentShape(Rectangle())
@@ -42,20 +42,12 @@ struct QuickAddForm: View {
                     .accessibilityLabel("Close")
                 }
             }
-            TextField("call mom 5pm", text: $store.text)
-                .textFieldStyle(.plain)
-                .font(.system(size: 14))
-                .padding(.horizontal, 10).padding(.vertical, 6)
-                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.white.opacity(0.08)))
-                .focused($focused)
-                .disabled(store.phase == .saving)
-                .onSubmit {
-                    if store.completeMention() { focused = true } else { Task { await store.submit() } }
-                }
             switch store.editing {
-            case nil where store.mentionNeedsAccess: allowRow
+            case nil where store.mentionNeedsAccess || store.listNeedsAccess: allowRow
             case nil where !store.mentionMatches.isEmpty: mentionRow
-            case nil: chips
+            case nil where store.choosingList: listRow
+            case nil where store.showsExamples: examplesRow
+            case nil: previewRow
             case .date?: DayPicker(store: store)
             case .start?, .end?: TimePicker(store: store)
             }
@@ -65,8 +57,9 @@ struct QuickAddForm: View {
         .fixedSize(horizontal: false, vertical: true)
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { store.measuredHeight = $0.rounded(.up) }
         .animation(.snappy(duration: 0.25), value: store.editing)
+        .animation(.snappy(duration: 0.2), value: store.kind)
         .onKeyPress(.escape) {
-            if store.editing != nil { store.doneEditing() } else { store.close() }
+            store.escape()
             return .handled
         }
         .task {
@@ -74,31 +67,106 @@ struct QuickAddForm: View {
             try? await Task.sleep(for: .milliseconds(80))
             focused = true
         }
-        .onChange(of: store.phase) { _, phase in if phase == .typing { focused = true } }
+        .onChange(of: store.phase) { _, phase in if phase != .saving { focused = true } }
     }
 
-    private var chips: some View {
-        HStack(spacing: 6) {
-            Button(action: store.openDate) { Chip(text: store.dayLabel, symbol: "calendar") }
-                .buttonStyle(.plain)
-                .help("Pick a day")
-            if let time = store.timeLabel {
-                Button { store.openTime(.start) } label: { Chip(text: time, symbol: "clock") }
+    /// A picker open: what it picks on the left; No date / All day and Done top right, like a Mac sheet. Esc too.
+    private var pickerHeader: some View {
+        HStack(spacing: 8) {
+            Text(store.editing == .date ? "Pick a day" : "Pick a time")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.secondary)
+            Spacer()
+            if store.editing == .date, store.kind == .reminder {
+                Button(action: store.pickNoDate) { Chip(text: "No date", on: store.dayLabel == "No date") }
                     .buttonStyle(.plain)
-                    .help("Pick a time")
+            }
+            if store.editing == .start || store.editing == .end {
                 Button(store.kind == .event ? "All day" : "No time", action: store.removeTime)
                     .buttonStyle(.plain)
-                    .font(.system(size: 11))
+                    .font(.system(size: 12))
                     .foregroundStyle(.secondary)
-            } else {
-                Button { store.openTime(.start) } label: { Chip(text: "Add time", symbol: "clock") }
-                    .buttonStyle(.plain)
+            }
+            DoneButton(store: store)
+        }
+    }
+
+    /// What Return will save, in one row; each part is a button (kind: switch; day, time: pickers; list: your lists).
+    private var previewRow: some View {
+        ViewThatFits(in: .horizontal) {
+            previewChips(listName: true)
+            previewChips(listName: false)
+        }
+        .disabled(store.phase != .typing)
+        .accessibilityElement(children: .contain)
+    }
+
+    private func previewChips(listName: Bool) -> some View {
+        HStack(spacing: 5) {
+            KindChip(kind: store.kind, action: store.toggleKind)
+                .disabled(store.text.isEmpty)
+            Button(action: store.openDate) { Chip(text: store.dayLabel) }
+                .buttonStyle(.plain)
+                .help("Pick a day")
+                .accessibilityLabel("Day: \(store.dayLabel)")
+            Button { store.openTime(.start) } label: { Chip(text: store.shortTimeLabel) }
+                .buttonStyle(.plain)
+                .help("Pick a time")
+                .accessibilityLabel("Time: \(store.shortTimeLabel)")
+            Button(action: store.openList) {
+                Chip(text: listName ? store.destinationLabel : nil,
+                     symbol: store.kind == .event ? "calendar" : "list.bullet", on: store.choosingList)
+            }
+            .buttonStyle(.plain)
+            .help("Save into \(store.destinationLabel): click for your others")
+            .accessibilityLabel("List: \(store.destinationLabel)")
+            Spacer(minLength: 0)
+        }
+        .fixedSize(horizontal: true, vertical: false)
+    }
+
+    /// The empty box, your first few times: tap one to see what Brim understands.
+    private var examplesRow: some View {
+        HStack(spacing: 6) {
+            Text("Try").font(.system(size: 11)).foregroundStyle(.secondary)
+            ViewThatFits(in: .horizontal) {
+                examples(QuickAddStore.examples)
+                examples(Array(QuickAddStore.examples.prefix(2)))
             }
             Spacer(minLength: 0)
         }
-        // Always on (polish, 2026-11-26: at half strength before you typed, they looked broken): pick the day or
-        // time first, then type.
-        .disabled(store.phase != .typing)
+    }
+
+    private func examples(_ lines: [String]) -> some View {
+        HStack(spacing: 5) {
+            ForEach(lines, id: \.self) { line in
+                Button { store.useExample(line); focused = true } label: {
+                    Text(line).font(.system(size: 11.5)).lineLimit(1)
+                        .padding(.horizontal, 8).padding(.vertical, 4)
+                        .overlay(Capsule().strokeBorder(Color.white.opacity(0.18), lineWidth: 0.5))
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+            }
+        }
+        .fixedSize(horizontal: true, vertical: false)
+    }
+
+    /// The list chip clicked: your lists (reminders) or calendars (events), in the chips' place.
+    private var listRow: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                ForEach(store.listChoices, id: \.self) { name in
+                    Button { store.pickList(name); focused = true } label: {
+                        Chip(text: name, symbol: store.kind == .event ? "calendar" : "list.bullet",
+                             on: name == store.destinationLabel)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Save into \(name)")
+                }
+            }
+        }
     }
 
     /// "@" typed: your calendars or lists in the chips' place (same height, so the island doesn't grow). Click one,
@@ -118,7 +186,7 @@ struct QuickAddForm: View {
         .scrollClipDisabled(false)
     }
 
-    /// "@" typed but Brim can't see your lists yet: one row to ask macOS.
+    /// "@" typed, or the list chip clicked, but Brim can't see your lists yet: one row to ask macOS.
     private var allowRow: some View {
         HStack(spacing: 6) {
             Button { Task { await store.allowDestinations() } } label: {
@@ -132,13 +200,26 @@ struct QuickAddForm: View {
 
     private var footer: some View {
         HStack(spacing: 8) {
-            Text(store.preview)
+            if store.isAdded {
+                Button(action: store.openAdded) {
+                    Text(store.preview)
+                        .font(.system(size: 11))
+                        .foregroundStyle(previewColor)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+                .buttonStyle(.plain)
+                .help("Open it")
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    Text(store.preview).lineLimit(1).fixedSize()
+                    Text(store.previewShort).lineLimit(1).truncationMode(.tail)
+                }
                 .font(.system(size: 11))
                 .foregroundStyle(previewColor)
-                .lineLimit(1)
-                .truncationMode(.tail)
+            }
             Spacer(minLength: 4)
-            if case .added = store.phase {
+            if store.isAdded {
                 Button("Undo") { Task { await store.undo() } }
                     .buttonStyle(.plain)
                     .font(.system(size: 12, weight: .semibold))
@@ -146,15 +227,19 @@ struct QuickAddForm: View {
                 EmptyView()  // Done sits at the pickers' top right
             } else {
                 Button { Task { await store.submit() } } label: {
-                    Text("Add")
+                    Text(store.addLabel)
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(.black)
                         .padding(.horizontal, 12).padding(.vertical, 3)
                         .background(Capsule().fill(store.draft == nil ? Color.white.opacity(0.4) : .white))
+                        .fixedSize()
                 }
                 .buttonStyle(.plain)
+                .disabled(store.draft == nil)
             }
         }
+        .frame(height: 22)  // the same with Add or Undo, so the island doesn't move after an add
+        .accessibilityElement(children: .contain)
     }
 
     private var previewColor: Color {
@@ -166,17 +251,48 @@ struct QuickAddForm: View {
     }
 }
 
+/// Reminder (a ring, like Reminders' checkbox) or Event (a blue bar, like a Calendar block). Click, or Tab, to switch.
+private struct KindChip: View {
+    let kind: QuickAddKind
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                if kind == .event {
+                    Capsule().fill(Self.blue).frame(width: 3.5, height: 12)
+                } else {
+                    Circle().strokeBorder(Color.white.opacity(0.75), lineWidth: 1.3).frame(width: 10, height: 10)
+                }
+                Text(kind.title).font(.system(size: 12, weight: .medium)).lineLimit(1)
+            }
+            .foregroundStyle(kind == .event ? Self.blueText : Color.primary)
+            .padding(.horizontal, 8).padding(.vertical, 4)
+            .background(Capsule().fill(kind == .event ? Self.blueFill : Color.white.opacity(0.08)))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .help("Switch to \(kind == .event ? "reminder" : "event") (Tab)")
+        .accessibilityLabel(kind.title)
+        .accessibilityHint("Switches to \(kind == .event ? "reminder" : "event")")
+    }
+
+    static let blue = Color(red: 0.24, green: 0.55, blue: 1.0)
+    static let blueText = Color(red: 0.56, green: 0.75, blue: 1.0)
+    static let blueFill = Color(red: 0.08, green: 0.14, blue: 0.23)
+}
+
 private struct Chip: View {
-    let text: String
+    let text: String?
     var symbol: String?
     var on = false
 
     var body: some View {
         HStack(spacing: 4) {
             if let symbol { Image(systemName: symbol).font(.system(size: 10, weight: .semibold)) }
-            Text(text).font(.system(size: 12)).lineLimit(1)
+            if let text { Text(text).font(.system(size: 12)).lineLimit(1) }
         }
-        .padding(.horizontal, 9).padding(.vertical, 4)
+        .padding(.horizontal, 8).padding(.vertical, 4)
         .background(Capsule().fill(Color.white.opacity(on ? 0.22 : 0.08)))
         .contentShape(Capsule())
     }

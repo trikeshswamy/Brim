@@ -15,5 +15,8 @@
 	<integer>86400</integer>
 	<key>SUAutomaticallyUpdate</key>
 	<false/>
+	<!-- Asked the first time you turn one app down on the Sound page (Spotify and Music never need it). -->
+	<key>NSAudioCaptureUsageDescription</key>
+	<string>Brim turns one app's sound down without touching the others. Nothing is recorded or saved.</string>
 </dict>
 </plist>

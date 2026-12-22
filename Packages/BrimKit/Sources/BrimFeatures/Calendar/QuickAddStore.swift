@@ -2,32 +2,120 @@ import Observation
 import SwiftUI
 import BrimCore
 
-/// Quick add (your pick, 2026-11-23): what you type, the chips, the live preview, saving, and the 4 s
-/// "✓ Added · Undo". v2: it lives inside the island's Calendar tab. Settings → Calendar → Quick add, off by default.
+/// Quick add (your pick, 2026-11-23): what you type, the chips, the live preview, saving, and "✓ Added · Undo".
+/// v2: it lives inside the island's Calendar tab. Settings → Calendar → Quick add, off by default.
+/// v5 (your picks, 2026-12-11): no Reminder | Event switch. Brim guesses from your words and says why; Tab or a click
+/// switches it, and Brim remembers the switch for that first word. The box clears and stays open after each add.
 @Observable
 public final class QuickAddStore {
     public enum Phase: Equatable {
         case typing
         case saving
-        /// Saved: "✓ Added" with Undo, then the form closes.
+        /// Saved: "✓ Added to Reminders · Today 5:00 PM" with Undo; the box is empty for the next one.
         case added(summary: String)
         case failed(String)
     }
 
     /// The form is in the Calendar tab (and the island holds the keyboard).
     public private(set) var isOpen = false
-    /// Event or Reminder: guessed from your words (a time range or a length is an event) until you click one
-    /// (Quick add v4, 2026-11-25: one click fewer most times).
+    /// Event or Reminder: guessed from your words until you switch it (Tab, or a click on the kind chip).
     public var kind: QuickAddKind {
-        get { pickedKind ?? QuickAddParser.suggestedKind(text) }
+        get { pickedKind ?? guess.kind }
         set {
             let old = kind
             pickedKind = newValue
-            if newValue != old, case .failed = phase { phase = .typing }
+            if newValue != old {
+                pickedDestination = nil  // a list isn't a calendar
+                choosingList = false
+                if case .failed = phase { phase = .typing }
+            }
         }
     }
-    /// The kind you clicked; nil: Brim's guess.
+    /// The kind you switched to; nil: Brim's guess.
     public private(set) var pickedKind: QuickAddKind?
+    /// Brim's guess and its reason, from your words and the switches you taught it.
+    public var guess: QuickAddGuess { QuickAddParser.guess(text, learned: learned) }
+
+    /// Tab, or a click on the kind chip: the other kind.
+    public func toggleKind() {
+        guard phase == .typing, !text.isEmpty else { return }
+        kind = kind == .event ? .reminder : .event
+        Usage.note("quickAdd.switch")
+    }
+
+    /// "It's with Sam", or "You switched it": why, under the kind chip (which already says Event or Reminder).
+    public var reasonLine: String? {
+        guard draft != nil else { return nil }
+        return pickedKind != nil ? "You switched it" : guess.because
+    }
+
+    static let tabHint = " · Tab switches"
+    /// The line without "· Tab switches", for when the full one doesn't fit beside the Add button.
+    public var previewShort: String { preview.hasSuffix(Self.tabHint) ? String(preview.dropLast(Self.tabHint.count)) : preview }
+
+    /// Switches you taught it, by first word ("gym" → event), kept on this Mac only.
+    @ObservationIgnored private var learned: [String: QuickAddKind] = [:]
+    /// Where switches and the add count are kept; nil: in memory only (tests).
+    @ObservationIgnored private let defaults: UserDefaults?
+    static let learnedKey = "quickAdd.learnedKinds"
+    static let addsKey = "quickAdd.adds"
+    /// How many you've added: the examples show until 3.
+    public private(set) var adds = 0
+    /// "⌃⌥N", once that shortcut is yours: the empty box says it (set by the app).
+    public var shortcutName: String?
+
+    /// Taps to fill the empty box, so a first-timer sees what it understands.
+    public static let examples = ["call mom 5pm", "lunch with Sam tomorrow 1pm", "dentist friday 4pm"]
+    public var showsExamples: Bool { text.isEmpty && adds < 3 && editing == nil && !choosingList }
+
+    public func useExample(_ example: String) {
+        text = example
+        Usage.note("quickAdd.example")
+    }
+
+    private func learn(from text: String, picked: QuickAddKind?) -> String? {
+        guard let picked, let key = QuickAddParser.learnKey(text) else { return nil }
+        let natural = QuickAddParser.guess(text).kind
+        learned[key] = picked == natural ? nil : picked
+        defaults?.set(learned.mapValues(\.rawValue), forKey: Self.learnedKey)
+        guard picked != natural else { return nil }
+        return "Next time “\(key)” starts as " + (picked == .event ? "an event" : "a reminder")
+    }
+
+    // MARK: The list chip (2026-12-11): where it goes, clickable
+
+    /// A list or calendar you picked from the chip ("@Work" in your words wins).
+    public private(set) var pickedDestination: String?
+    /// The chip's row of your lists is showing.
+    public private(set) var choosingList = false
+    @ObservationIgnored private var defaultNames: [QuickAddKind: String?] = [:]
+
+    /// The list chip: "@Work", or the one you picked, or your default ("Reminders", "Home").
+    public var destinationLabel: String {
+        if let named = draft?.destination ?? pickedDestination { return named }
+        let kind = kind
+        if defaultNames[kind] == nil { defaultNames[kind] = .some(service.defaultDestination(for: kind)) }
+        return (defaultNames[kind] ?? nil) ?? (kind == .reminder ? "Reminders" : "Calendar")
+    }
+
+    public var listChoices: [String] {
+        _ = namesRead
+        return destinations(for: kind)
+    }
+
+    /// No access yet: the list row asks instead.
+    public var listNeedsAccess: Bool { choosingList && listChoices.isEmpty }
+
+    public func openList() {
+        editing = nil
+        choosingList.toggle()
+    }
+
+    public func pickList(_ name: String) {
+        pickedDestination = name
+        choosingList = false
+        Usage.note("quickAdd.list")
+    }
     /// Your calendar and list names for "@", read once each time the form opens (not on every key you type).
     @ObservationIgnored private var names: [QuickAddKind: [String]] = [:]
 
@@ -38,25 +126,36 @@ public final class QuickAddStore {
         return read
     }
     public var text = "" {
-        didSet { if case .failed = phase { phase = .typing } }
+        didSet {
+            if case .failed = phase { phase = .typing }
+            // Typing the next one: "✓ Added" steps aside (Undo with it) and the form stays.
+            if isAdded, !text.isEmpty { phase = .typing; closing?.cancel() }
+        }
     }
+    public var isAdded: Bool { if case .added = phase { true } else { false } }
     /// What you changed with the chips: wins over your words.
     public var picks = QuickAddPicks()
     public private(set) var phase: Phase = .typing
 
-    /// How long "✓ Added · Undo" stays before the form closes.
-    @ObservationIgnored var undoWindow: Duration = .seconds(4)
+    /// After an add, the form closes if you type nothing for this long (⌃⌥N brings it back).
+    @ObservationIgnored var undoWindow: Duration = .seconds(8)
     @ObservationIgnored private let service: any QuickAddService
     @ObservationIgnored private let now: () -> Date
     @ObservationIgnored private let calendar: () -> Calendar
-    @ObservationIgnored private var lastAdded: String?
+    @ObservationIgnored private var lastAdded: (id: String, kind: QuickAddKind)?
+    /// What you'd typed, so Undo gives it back.
+    @ObservationIgnored private var lastWords: (text: String, picks: QuickAddPicks, kind: QuickAddKind?, list: String?)?
     @ObservationIgnored private var closing: Task<Void, Never>?
 
     public init(service: any QuickAddService, now: @escaping () -> Date = Date.init,
-                calendar: @escaping () -> Calendar = { Calendar.current }) {
+                calendar: @escaping () -> Calendar = { Calendar.current }, defaults: UserDefaults? = .standard) {
         self.service = service
         self.now = now
         self.calendar = calendar
+        self.defaults = defaults
+        let stored = defaults?.dictionary(forKey: Self.learnedKey) as? [String: String] ?? [:]
+        learned = stored.compactMapValues(QuickAddKind.init(rawValue:))
+        adds = defaults?.integer(forKey: Self.addsKey) ?? 0
     }
 
     /// What Return would save; nil while there's nothing to call it.
@@ -65,7 +164,7 @@ public final class QuickAddStore {
         let at = QuickAddParser.destination(in: text, names: destinations(for: kind))
         var draft = QuickAddParser.parse(at?.text ?? text, kind: kind, now: now(), calendar: calendar())?
             .applying(picks, now: now(), calendar: calendar())
-        draft?.destination = at?.name
+        draft?.destination = at?.name ?? pickedDestination
         return draft
     }
 
@@ -133,20 +232,33 @@ public final class QuickAddStore {
             .applying(picks, now: now(), calendar: calendar())
     }
 
-    /// The line under the form.
+    /// The line under the form: why it's an event or a reminder, what was added, or what went wrong.
     public var preview: String {
         switch phase {
-        case .added(let summary): return "✓ Added · " + summary
+        case .added(let summary): return "✓ " + summary
         case .failed(let message): return message
         case .saving: return "Adding…"
         case .typing:
-            if accessRefused, mentionNeedsAccess, phase == .typing {
+            if accessRefused, mentionNeedsAccess || listNeedsAccess {
                 return "Allow Brim in System Settings › Privacy › " + (kind == .reminder ? "Reminders" : "Calendars")
             }
-            // Not "Try: call mom 5pm" again (the box already says it): the two tricks that save clicks.
-            guard let draft else { return text.isEmpty ? "1-2pm makes an event · @ picks a calendar" : "Add a few words to call it" }
-            return draft.summary(now: now(), calendar: calendar())
+            if text.isEmpty { return shortcutName.map { $0 + " opens this from any app" } ?? "Return adds · Esc closes" }
+            guard draft != nil else { return "Add a few words to call it" }
+            if service.needsAccess(for: kind) {
+                return "First one: macOS asks to let Brim use " + (kind == .reminder ? "Reminders" : "Calendar")
+            }
+            return (reasonLine ?? kind.title) + Self.tabHint
         }
+    }
+
+    /// The Add button: "Add reminder ↩" / "Add event ↩".
+    public var addLabel: String { draft == nil ? "Add" : "Add " + kind.title.lowercased() + " ↩" }
+
+    /// "Today 5:00 PM", "Fri 28 Nov · all day", "no date": when, for the added line.
+    func when(_ draft: QuickAddDraft) -> String {
+        guard let day = draft.day else { return "no date" }
+        guard let start = draft.start else { return dayName(day) + (draft.kind == .event ? " · all day" : "") }
+        return dayName(day) + " " + start.formatted(Clock.style(calendar: calendar()))
     }
 
     // MARK: Chips and pickers (v3)
@@ -233,6 +345,7 @@ public final class QuickAddStore {
     }
 
     public func openDate() {
+        choosingList = false
         let c = calendar()
         let day = shape?.day ?? now()
         shownMonth = c.date(from: c.dateComponents([.year, .month], from: day)) ?? day
@@ -263,6 +376,21 @@ public final class QuickAddStore {
         return start.formatted(style) + " – " + end.formatted(style)
     }
 
+    /// The preview's time chip, short enough for one row: "1:00 – 2:00 PM" (one AM/PM when both share it), "5:00 PM",
+    /// or "All day" / "No time".
+    public var shortTimeLabel: String {
+        guard let draft = shape, let start = draft.start else { return kind == .event ? "All day" : "No time" }
+        let style = Clock.style(calendar: calendar())
+        let from = start.formatted(style)
+        guard let end = draft.end else { return from }
+        let to = end.formatted(style)
+        // The words after the last digit ("PM", "pm", "p.m."): when both share them, say them once.
+        func half(_ s: String) -> Substring { s[(s.lastIndex(where: \.isNumber).map(s.index(after:)) ?? s.endIndex)...] }
+        let tail = half(from)
+        guard tail.contains(where: \.isLetter), tail == half(to) else { return from + " – " + to }
+        return String(from.dropLast(tail.count)) + " – " + to
+    }
+
     public func label(for editor: Editor) -> String {
         let style = Clock.style(calendar: calendar())
         switch editor {
@@ -274,6 +402,7 @@ public final class QuickAddStore {
 
     /// Opens the wheels; with no time yet, the next whole hour first.
     public func openTime(_ editor: Editor = .start) {
+        choosingList = false
         if shape?.start == nil {
             let c = calendar()
             let next = c.nextDate(after: now(), matching: DateComponents(minute: 0), matchingPolicy: .nextTime) ?? now()
@@ -313,14 +442,18 @@ public final class QuickAddStore {
 
     public func open() {
         closing?.cancel()
+        phase = .typing
         text = ""
         pickedKind = nil
+        pickedDestination = nil
+        choosingList = false
         names = [:]
+        defaultNames = [:]
         accessRefused = false
         picks = QuickAddPicks()
         editing = nil
-        phase = .typing
         lastAdded = nil
+        lastWords = nil
         isOpen = true
         Usage.note("quickAdd.open")
     }
@@ -328,23 +461,41 @@ public final class QuickAddStore {
     public func close() {
         closing?.cancel()
         editing = nil
+        choosingList = false
         isOpen = false
     }
 
-    /// Return, or Add.
+    /// Esc: closes what's open inside the form first (a picker, the list row), then the form.
+    public func escape() {
+        if editing != nil { doneEditing() } else if choosingList { choosingList = false } else { close() }
+    }
+
+    /// Return, or Add. The box clears for the next one and the form stays (v5).
     public func submit() async {
         guard phase == .typing, let draft else { return }
         editing = nil
+        choosingList = false
         phase = .saving
+        let place = destinationLabel
         do {
-            lastAdded = try await service.add(draft)
-            phase = .added(summary: draft.summary(now: now(), calendar: calendar()))
+            let id = try await service.add(draft)
+            lastAdded = (id, draft.kind)
+            lastWords = (text, picks, pickedKind, pickedDestination)
+            let note = learn(from: text, picked: pickedKind)
+            adds += 1
+            defaults?.set(adds, forKey: Self.addsKey)
+            text = ""
+            picks = QuickAddPicks()
+            pickedKind = nil
+            pickedDestination = nil
+            phase = .added(summary: note.map { "Added. " + $0 } ?? "Added to \(place) · " + when(draft))
+            AccessibilityNotification.Announcement("Added to \(place)").post()
             Usage.note("quickAdd.\(draft.kind.rawValue)")
-            if !picks.isEmpty { Usage.note("quickAdd.chips") }
+            if lastWords?.picks.isEmpty == false { Usage.note("quickAdd.chips") }
             closing = Task { [weak self, undoWindow] in
                 try? await Task.sleep(for: undoWindow)
-                guard !Task.isCancelled else { return }
-                self?.close()
+                guard !Task.isCancelled, let self, self.isAdded, self.text.isEmpty else { return }
+                self.close()
             }
         } catch let error as QuickAddError {
             phase = .failed(error.message)
@@ -355,12 +506,27 @@ public final class QuickAddStore {
 
     /// Deletes only what was just added, and gives your words back to fix.
     public func undo() async {
-        guard case .added = phase, let id = lastAdded else { return }
+        guard isAdded, let added = lastAdded else { return }
         closing?.cancel()
         lastAdded = nil
-        await service.remove(identifier: id)
+        await service.remove(identifier: added.id)
+        if let words = lastWords {
+            text = words.text
+            picks = words.picks
+            pickedKind = words.kind
+            pickedDestination = words.list
+        }
+        lastWords = nil
         phase = .typing
         Usage.note("quickAdd.undo")
+    }
+
+    /// "✓ Added to…" clicked: the item in Reminders or Calendar, and the form steps away.
+    public func openAdded() {
+        guard isAdded, let added = lastAdded else { return }
+        service.open(identifier: added.id, kind: added.kind)
+        Usage.note("quickAdd.openAdded")
+        close()
     }
 }
 

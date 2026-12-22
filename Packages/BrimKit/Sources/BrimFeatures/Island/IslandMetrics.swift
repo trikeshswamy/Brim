@@ -312,3 +312,17 @@ public enum IslandMetrics {
         return topGap(for: pill, appearance: appearance, geometry: geometry) + size(for: pill, appearance: appearance, geometry: geometry).height
     }
 }
+
+extension IslandMetrics {
+    /// How much the resting pill grows the moment the pointer arrives: 2 pt down and 2 pt each side (2026-12-11).
+    public static let pointerGrow: CGFloat = 2
+
+    /// The pill states that answer the pointer: the ones that sit there at rest. Not notices or the HUD (they come and
+    /// go by themselves), not "Time's up" (it waits for your click), not the open island or the slim line.
+    public static func answersPointer(_ surface: IslandSurface) -> Bool {
+        switch surface {
+        case .compact(.keptMusic), .compact(.timer), .compact(.keepAwake), .compact(.resting): true
+        default: false
+        }
+    }
+}

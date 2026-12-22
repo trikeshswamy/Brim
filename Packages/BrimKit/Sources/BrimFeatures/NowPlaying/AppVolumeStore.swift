@@ -88,7 +88,7 @@ public final class AppVolumeStore {
         let recent = Date.now.timeIntervalSince(lastStep) < 1.5
         lastStep = .now
         if recent, let level {
-            let next = LevelStep.next(from: level, up: up, fine: fine)
+            let next = LevelStep.nextWholePercent(from: level, up: up, fine: fine)
             set(next)
             onStep?(next, player)
             return true
@@ -99,11 +99,23 @@ public final class AppVolumeStore {
                 return
             }
             self.level = Double(current) / 100
-            let next = LevelStep.next(from: Double(current) / 100, up: up, fine: fine)
+            let next = LevelStep.nextWholePercent(from: Double(current) / 100, up: up, fine: fine)
             self.set(next)
             self.onStep?(next, player)
         }
         return true
+    }
+
+    /// Every level set here (⌃ + volume, the full-screen slider): the Sound page's bar follows it (your report,
+    /// 2026-12-11: the bars stayed put while ⌃ + volume turned Spotify down).
+    @ObservationIgnored public var onLevelSet: ((Double, ScriptablePlayer) -> Void)?
+
+    /// The Sound page set this player's volume: the next ⌃ + volume steps from there, and a resume keeps it.
+    public func adopt(_ level: Double, for player: ScriptablePlayer) {
+        let clamped = min(max(level, 0), 1)
+        let percent = Int((clamped * 100).rounded())
+        kept[player] = (wanted: percent, before: kept[player]?.before ?? percent)
+        if self.player == player { self.level = clamped }
     }
 
     /// Shows at once; the app gets the latest level, one at a time.
@@ -113,6 +125,7 @@ public final class AppVolumeStore {
         self.level = clamped
         waiting = Int((clamped * 100).rounded())
         kept[player] = (wanted: Int((clamped * 100).rounded()), before: kept[player]?.before ?? Int((old * 100).rounded()))
+        onLevelSet?(clamped, player)
         guard sending == nil else { return }
         sending = Task { [weak self, service] in
             while let self, let next = self.waiting {

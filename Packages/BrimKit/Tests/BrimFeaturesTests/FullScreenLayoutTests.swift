@@ -47,4 +47,13 @@ struct FullScreenLayoutTests {
         #expect(wide.lyricsSize == tv.lyricsSize)
         #expect(wide.columnWidth == tv.columnWidth)
     }
+
+    /// A video's 850 pt row spreads its buttons ~139 pt apart; a song's 568 pt column keeps ~77 (mockup OK, 2026-12-13).
+    @Test func buttonGapsFollowTheRowWidth() {
+        #expect(FullScreenLayout.controlSpacing(for: 403) == 40)
+        #expect(abs(FullScreenLayout.controlSpacing(for: 568) - 76.7) < 0.1)
+        #expect(abs(FullScreenLayout.controlSpacing(for: 850) - 139.3) < 0.1)
+        #expect(FullScreenLayout(size: CGSize(width: 1470, height: 956)).controlSpacing
+                == FullScreenLayout.controlSpacing(for: 568))
+    }
 }

@@ -47,6 +47,15 @@ public enum QuickAddParser {
         var endMinutes: Int?
         var lengthMinutes: Int?
         joinSpaced(&words)
+        // "in 2 hours", "in 30 min", "in an hour" (2026-12-11): from now, so it never moves to tomorrow.
+        var fromNow: Date?
+        for i in words.indices where fromNow == nil {
+            if let found = relativeTime(words, at: i, now: now) {
+                fromNow = found.date
+                startMinutes = QuickAddDraft.minutes(of: found.date, calendar: calendar)
+                used.formUnion(found.indices)
+            }
+        }
         for (i, word) in words.enumerated() where startMinutes == nil {
             if let range = timeRange(word) {
                 (startMinutes, endMinutes) = range
@@ -70,9 +79,9 @@ public enum QuickAddParser {
             }
         }
         // 3. The day.
-        var day: Date?
-        var explicitDay = false
         let today = calendar.startOfDay(for: now)
+        var day: Date? = fromNow.map { calendar.startOfDay(for: $0) }
+        var explicitDay = fromNow != nil
         for (i, word) in words.enumerated() where day == nil && !used.contains(i) {
             let w = lower(word)
             // "day after tomorrow", "in 3 days", "next week", "this weekend" (your ask, 2026-11-26: type the date in
@@ -150,17 +159,76 @@ public enum QuickAddParser {
 
     // MARK: Quick add v4 (your pick, 2026-11-25): fewer clicks
 
-    /// Event or Reminder, guessed from your words until you click one: a time range ("1-2pm") or a length ("for
-    /// 30 min") is an event; anything else ("call mom 5pm") is a reminder, as before.
-    public static func suggestedKind(_ text: String) -> QuickAddKind {
+    /// Event or Reminder, guessed from your words until you switch it (Tab or a click). See `guess`.
+    public static func suggestedKind(_ text: String) -> QuickAddKind { guess(text).kind }
+
+    /// Quick add v5 (your pick, 2026-12-11): the kind guessed from your words, with the reason the form shows. In
+    /// order: a word you switched before; an end time ("1-2pm", "for 30 min"); a to-do verb first ("call", "pay");
+    /// a birthday or anniversary (all day); "with Sam"; somewhere to be ("dentist", "lunch"); a deadline ("by
+    /// friday"); else a reminder. Rules, not a model: instant, offline, the same answer every time.
+    public static func guess(_ text: String, learned: [String: QuickAddKind] = [:]) -> QuickAddGuess {
         var words = text.split(whereSeparator: \.isWhitespace).map(String.init)
         joinSpaced(&words)
-        if words.contains(where: { timeRange($0) != nil }) { return .event }
-        for (i, word) in words.enumerated() where lower(word) == "for" && i + 1 < words.count {
-            if length(words[i + 1], unit: i + 2 < words.count ? words[i + 2] : nil) != nil { return .event }
+        let plain = words.map { lower($0).replacingOccurrences(of: "’s", with: "").replacingOccurrences(of: "'s", with: "") }
+        if let key = learnKey(text), let kind = learned[key] { return QuickAddGuess(kind: kind, reason: .learned(key)) }
+        if words.contains(where: { timeRange($0) != nil }) { return QuickAddGuess(kind: .event, reason: .endTime) }
+        for (i, word) in plain.enumerated() where word == "for" && i + 1 < words.count {
+            if length(words[i + 1], unit: i + 2 < words.count ? words[i + 2] : nil) != nil {
+                return QuickAddGuess(kind: .event, reason: .endTime)
+            }
         }
-        return .reminder
+        if let first = plain.first(where: { !$0.isEmpty }), toDoVerbs.contains(first) {
+            return QuickAddGuess(kind: .reminder, reason: .toDo(first))
+        }
+        if let occasion = plain.first(where: { occasions.contains($0) }) {
+            return QuickAddGuess(kind: .event, reason: .occasion(occasion))
+        }
+        for (i, word) in plain.enumerated() where word == "with" && i + 1 < words.count {
+            let next = words[i + 1].trimmingCharacters(in: .punctuationCharacters)
+            if next.first?.isUppercase == true || people.contains(plain[i + 1]) {
+                return QuickAddGuess(kind: .event, reason: .with(next.prefix(1).uppercased() + next.dropFirst()))
+            }
+        }
+        if let place = plain.first(where: { places.contains($0) }) {
+            return QuickAddGuess(kind: .event, reason: .place(place))
+        }
+        if let by = plain.firstIndex(of: "by"), by + 1 < plain.count { return QuickAddGuess(kind: .reminder, reason: .deadline) }
+        return QuickAddGuess(kind: .reminder, reason: .nothing)
     }
+
+    /// The word a switch is remembered by: the first plain word ("gym" in "gym 6pm"), not a time, a day or an @list.
+    public static func learnKey(_ text: String) -> String? {
+        let skip: Set<String> = ["today", "tonight", "tomorrow", "tmrw", "tmr", "next", "this", "in", "at", "on", "by",
+                                 "the", "a", "an", "my"]
+        for word in text.split(whereSeparator: \.isWhitespace).map(String.init) {
+            let w = lower(word)
+            guard !w.hasPrefix("@"), !w.isEmpty, w.allSatisfy({ $0.isLetter || $0 == "'" || $0 == "’" || $0 == "-" }) else { continue }
+            if skip.contains(w) || weekday(w) != nil || time(w) != nil { continue }
+            return w
+        }
+        return nil
+    }
+
+    /// First words that mean a to-do: a reminder ("call mom 5pm", "book the dentist").
+    static let toDoVerbs: Set<String> = [
+        "call", "phone", "ring", "text", "email", "mail", "message", "ping", "reply", "respond", "ask", "tell",
+        "buy", "get", "order", "pay", "send", "pick", "collect", "return", "renew", "submit", "file", "book",
+        "schedule", "finish", "fix", "clean", "wash", "water", "feed", "take", "bring", "remind", "check",
+        "review", "read", "write", "print", "sign", "cancel", "update", "upload", "download", "charge", "refill",
+        "post", "ship", "follow", "prepare", "prep", "study", "do", "make", "plan", "pack", "drop", "transfer",
+        "backup", "install", "clear", "sort", "fill", "register", "apply", "confirm", "invite"]
+    /// A day to mark: an all-day event ("Sam's birthday dec 5").
+    static let occasions: Set<String> = ["birthday", "bday", "b'day", "anniversary", "holiday", "vacation", "festival"]
+    /// Somewhere to be at a time: an event ("dentist friday 4pm", "lunch tomorrow 1pm").
+    static let places: Set<String> = [
+        "lunch", "dinner", "breakfast", "brunch", "coffee", "drinks", "dentist", "doctor", "dr", "appointment", "appt",
+        "interview", "class", "lecture", "exam", "flight", "meeting", "meet", "party", "sync", "standup", "stand-up",
+        "1:1", "1on1", "one-on-one", "session", "movie", "concert", "match", "wedding", "haircut", "therapy",
+        "checkup", "check-up", "workshop", "webinar", "demo", "conference", "seminar", "gym", "yoga", "workout",
+        "practice", "rehearsal", "game", "date", "tuition", "training", "trip", "visit"]
+    /// "with mom": people Brim knows without a capital letter.
+    static let people: Set<String> = ["mom", "mum", "dad", "team", "friends", "family", "boss", "client", "manager",
+                                      "everyone"]
 
     /// "@work" picks a calendar or list (Droppy's pattern): the first of `names` that starts with what follows the @,
     /// ignoring case and spaces ("@workp" → "Work Projects"). Returns that name and your words without the @word;
@@ -413,6 +481,62 @@ public enum QuickAddParser {
         }
         return nil
     }
+
+    /// "in 2 hours", "in 30 min", "in 90m", "in an hour", "in half an hour": that moment, to the minute.
+    private static func relativeTime(_ words: [String], at i: Int, now: Date) -> (date: Date, indices: [Int])? {
+        func word(_ k: Int) -> String? { k < words.count ? lower(words[k]) : nil }
+        guard lower(words[i]) == "in", let next = word(i + 1) else { return nil }
+        var minutes: Int?
+        var indices = [i]
+        if ["an", "a"].contains(next), ["hour", "hr"].contains(word(i + 2) ?? "") {
+            minutes = 60; indices += [i + 1, i + 2]
+        } else if next == "half", ["an", "a"].contains(word(i + 2) ?? ""), ["hour", "hr"].contains(word(i + 3) ?? "") {
+            minutes = 30; indices += [i + 1, i + 2, i + 3]
+        } else if let found = length(words[i + 1], unit: i + 2 < words.count ? words[i + 2] : nil) {
+            minutes = found.value
+            indices += found.usedUnit ? [i + 1, i + 2] : [i + 1]
+        }
+        guard let minutes, minutes <= 24 * 60 else { return nil }
+        let at = now.addingTimeInterval(TimeInterval(minutes * 60))
+        return (Date(timeIntervalSinceReferenceDate: (at.timeIntervalSinceReferenceDate / 60).rounded(.down) * 60), indices)
+    }
+}
+
+/// Why quick add guessed Reminder or Event: shown under the box ("Event, because it's with Sam").
+public struct QuickAddGuess: Equatable, Sendable {
+    public enum Reason: Equatable, Sendable {
+        /// You switched a line starting with this word before.
+        case learned(String)
+        case endTime
+        case toDo(String)
+        case occasion(String)
+        case with(String)
+        case place(String)
+        case deadline
+        case nothing
+    }
+
+    public var kind: QuickAddKind
+    public var reason: Reason
+
+    public init(kind: QuickAddKind, reason: Reason) {
+        self.kind = kind
+        self.reason = reason
+    }
+
+    /// "It's with Sam": why, in plain words under the kind chip (Brim's copy style: one line, if this → you get this).
+    public var because: String {
+        switch reason {
+        case .learned(let word): "You switched “\(word)” before"
+        case .endTime: "It has an end time"
+        case .toDo(let word): "“\(word)” is a to-do"
+        case .occasion(let word): "A \(word == "bday" || word == "b'day" ? "birthday" : word) is a day to mark"
+        case .with(let name): "It’s with \(name)"
+        case .place(let word): "“\(word)” is somewhere to be"
+        case .deadline: "It has a deadline"
+        case .nothing: "Nothing says it’s an event"
+        }
+    }
 }
 
 extension QuickAddDraft {
@@ -454,12 +578,21 @@ public protocol QuickAddService: AnyObject {
     func destinations(for kind: QuickAddKind) -> [String]
     /// Asks macOS for access, so "@" can list them (the list's "Allow" row); true once Brim may see them.
     func allowDestinations(for kind: QuickAddKind) async -> Bool
+    /// Your default list or calendar's name (the one Siri uses), for the list chip; nil before access.
+    func defaultDestination(for kind: QuickAddKind) -> String?
+    /// macOS hasn't asked yet: the first add will ask (the form says so first).
+    func needsAccess(for kind: QuickAddKind) -> Bool
+    /// "✓ Added to…" clicked: that item in Reminders or Calendar.
+    func open(identifier: String, kind: QuickAddKind)
 }
 
 public extension QuickAddService {
     /// Services without lists (tests, the site capture): "@" never matches, your default one is used.
     func destinations(for kind: QuickAddKind) -> [String] { [] }
     func allowDestinations(for kind: QuickAddKind) async -> Bool { false }
+    func defaultDestination(for kind: QuickAddKind) -> String? { nil }
+    func needsAccess(for kind: QuickAddKind) -> Bool { false }
+    func open(identifier: String, kind: QuickAddKind) {}
 }
 
 public enum QuickAddError: Error, Equatable {

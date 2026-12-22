@@ -67,6 +67,9 @@ struct SnapshotTests {
         try save("black-1-slim.png")
         island.setKeptStyle(.pill)
         try save("black-2-pill.png")
+        island.pointerOnPillChanged(true)   // the pointer arrives: 2 pt bigger (2026-12-11)
+        try save("black-2b-pill-pointer.png")
+        island.pointerOnPillChanged(false)
         clock = Date()  // HUD activities start now
         hud.handle(.changed(VolumeState(level: 0.62, isMuted: false)))
         try save("black-3-volume.png")
@@ -95,6 +98,27 @@ struct SnapshotTests {
         lyrics.beginDisplay()  // the view does this on appear; offscreen rendering doesn't "appear"
         try save("black-8-lyrics.png")
         lyrics.endDisplay()
+
+        // Two players (2026-12-10): a lecture in Dia on screen, Spotify paused behind it: its icon, small, beside Dia's.
+        settings.lyricsModeOn = false
+        nowPlaying.handle(PlayerAnnouncement(player: .spotify, state: .paused, title: "Lantern", artist: "Milo Hart",
+                                             duration: 196, position: 51, date: .now))
+        nowPlaying.handle(.item(NowPlaying(title: "Week 9: Cloud security", artist: "Lecture", bundleIdentifier: "company.thebrowser.dia",
+                                           isPlaying: true, duration: 3600, elapsed: 600, timestamp: .now)))
+        for _ in 0..<100 where nowPlaying.choices.count < 2 { try await Task.sleep(for: .milliseconds(10)) }
+        try save("black-8b-two-players.png")
+        nowPlaying.showPlayer(.player(.spotify))
+        try save("black-8c-swiped-to-spotify.png")
+        // A paused IINA video macOS let go of when Spotify resumed (2026-12-11, your pick 1): one swipe away, play opens IINA.
+        nowPlaying.appIsRunning = { _ in true }
+        nowPlaying.handle(.item(NowPlaying(title: "Lecture 9 · Cloud Security", bundleIdentifier: "com.colliderli.iina",
+                                           isPlaying: false, duration: 5400, elapsed: 2472, timestamp: .now)))
+        nowPlaying.handle(.item(NowPlaying(title: "Lantern", artist: "Milo Hart", bundleIdentifier: "com.spotify.client",
+                                           isPlaying: true, duration: 196, elapsed: 51, timestamp: .now)))
+        for _ in 0..<100 where !nowPlaying.choices.contains(.remembered("com.colliderli.iina")) { try await Task.sleep(for: .milliseconds(10)) }
+        nowPlaying.showPlayer(.remembered("com.colliderli.iina"))
+        try save("black-8d-kept-video.png")
+        nowPlaying.handle(.item(song))
 
         // The Now Playing | Today switch (2026-09-30), with no HUD banner over it: a fresh HUD store.
         settings.lyricsModeOn = false
@@ -215,5 +239,76 @@ struct SnapshotTests {
             .draw(in: NSRect(x: 0, y: 0, width: 64, height: 64), angle: -45)
         NSGraphicsContext.restoreGraphicsState()
         return try #require(rep.representation(using: .png, properties: [:]))
+    }
+}
+
+/// Quick add v5 (2026-12-11) drawn for a look: the real form in its states, on the island's black.
+@MainActor
+struct QuickAddSnapshot {
+    nonisolated private static let folder = ProcessInfo.processInfo.environment["BRIM_SNAPSHOTS"]
+
+    @Test(.enabled(if: folder != nil))
+    func renderQuickAddStates() async throws {
+        let out = URL(fileURLWithPath: try #require(Self.folder))
+        var c = Calendar(identifier: .gregorian)
+        c.timeZone = TimeZone(identifier: "Asia/Kolkata")!
+        let now = c.date(from: DateComponents(year: 2026, month: 12, day: 11, hour: 14))!
+        let service = FakeQuickAdd()
+        service.names = ["Errands", "Home", "Work"]
+        let box = QuickAddStore(service: service, now: { now }, calendar: { c }, defaults: nil)
+        box.shortcutName = "⌃⌥N"
+        box.open()
+
+        func save(_ name: String) throws {
+            let view = QuickAddForm(store: box)
+                .padding(.horizontal, 16).padding(.top, 12).padding(.bottom, 14)
+                .frame(width: 340)
+                .background(UnevenRoundedRectangle(bottomLeadingRadius: 26, bottomTrailingRadius: 26).fill(.black))
+                .padding(20)
+                .background(Color(white: 0.13))
+                .environment(\.colorScheme, .dark)
+            let renderer = ImageRenderer(content: view)
+            renderer.scale = 2
+            let image = try #require(renderer.nsImage)
+            let tiff = try #require(image.tiffRepresentation)
+            let rep = try #require(NSBitmapImageRep(data: tiff))
+            let png = try #require(rep.representation(using: .png, properties: [:]))
+            try png.write(to: out.appendingPathComponent(name))
+        }
+
+        try save("qa-1-empty.png")
+        box.text = "lunch with Sam tomorrow 1pm"
+        try save("qa-2-event.png")
+        box.text = "call mom 5pm"
+        try save("qa-3-reminder.png")
+        await box.submit()
+        try save("qa-4-added.png")
+        box.text = "gym 6pm"
+        box.toggleKind()
+        try save("qa-5-switched.png")
+        box.text = "team sync 2-3pm"
+        box.openList()
+        try save("qa-6-lists.png")
+    }
+}
+
+/// The HUD's segmented bar at quarter steps (your report, 2026-12-12: ⌥⇧ showed nothing): 8, 8¼, 8½, 8¾ segments.
+@MainActor
+struct SegmentedBarSnapshot {
+    @Test func renderQuarterSteps() throws {
+        guard let dir = ProcessInfo.processInfo.environment["BRIM_SNAPSHOTS"] else { return }
+        let view = VStack(spacing: 6) {
+            ForEach([32, 33, 34, 35], id: \.self) { quarters in
+                SegmentedLevelBar(level: Double(quarters) / 64, dimmed: false, symbol: "speaker.wave.2.fill", label: nil)
+                    .frame(width: 301, height: 64)
+                    .background(Color.black)
+            }
+        }
+        let renderer = ImageRenderer(content: view)
+        renderer.scale = 2
+        let image = try #require(renderer.nsImage)
+        let tiff = try #require(image.tiffRepresentation)
+        let data = try #require(NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]))
+        try data.write(to: URL(fileURLWithPath: dir).appendingPathComponent("hud-quarters.png"))
     }
 }

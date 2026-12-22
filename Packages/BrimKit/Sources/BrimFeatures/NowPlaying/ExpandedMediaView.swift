@@ -15,14 +15,22 @@ struct ExpandedMediaView: View {
     @State private var showingOutputs = false
     /// The swipe on the controls, while your fingers move and as it lands (SidePaging).
     @State private var paging = SidePager()
+    /// The song row while a swipe moves it between players, then its landing (like the Calendar's days).
+    @State private var playerSlide: CGFloat = 0
     @Environment(AudioOutputsStore.self) private var outputs: AudioOutputsStore?
     @Environment(TipsStore.self) private var tips: TipsStore?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.islandUnderNotch) private var underNotch
+    /// The site's recordings only (nil in Brim): a scripted swipe and Sound page, through the same code as yours.
+    @Environment(\.mediaScript) private var script
 
     var body: some View {
         ZStack {
-            if showingOutputs, let outputs {
+            if showingOutputs, let outputs, let apps = outputs.apps {
+                SoundPage(outputs: outputs, apps: apps) { showingOutputs = false }
+                    .padding(16)
+                    .transition(.opacity)
+            } else if showingOutputs, let outputs {
                 OutputList(store: outputs) { showingOutputs = false }
                     .padding(16)
                     .transition(.opacity)
@@ -35,6 +43,11 @@ struct ExpandedMediaView: View {
         // The island closing, or lyrics turned off, finishes the timing fix (each step is already saved).
         .onDisappear { lyrics.endSync(in: .island) }
         .onChange(of: showsLyrics) { _, shown in if !shown { lyrics.endSync(in: .island) } }
+        .onChange(of: script?.swipe) { _, swipe in
+            guard let swipe else { return }
+            if swipe.ended { swipeEnded(swipe.dx, speed: swipe.speed) } else { swipeChanged(swipe.dx) }
+        }
+        .onChange(of: script?.soundOpen) { _, open in if let open { showingOutputs = open } }
     }
 
     private var player: some View {
@@ -75,6 +88,21 @@ struct ExpandedMediaView: View {
                     }
                 }
             }
+            .offset(x: playerSlide)
+            .opacity(DayPaging.opacity(playerSlide))
+            // The other players: a bar at the island's edge on each side that has one (your pick, 2026-12-10, C).
+            // Outside the offset, so the bars stay put while the song moves, and stretch as you swipe towards them.
+            .overlay {
+                HStack(spacing: 0) {
+                    edge(-1)
+                    Spacer(minLength: 0)
+                    edge(1)
+                }
+                .padding(.horizontal, -14)  // out to the island's edge, through the player's padding
+            }
+            // Two fingers sideways on the song: the other player (your pick, 2026-11-26, Option A). Only this row: a
+            // swipe on the controls still switches the buttons beside them, so each place keeps one meaning.
+            .onSidewaysPaging(changed: swipeChanged, ended: swipeEnded)
 
             if let item = store.item {
                 ProgressRow(item: item, onSeek: store.seek(to:))
@@ -84,6 +112,8 @@ struct ExpandedMediaView: View {
                 // Fixing the lyrics' timing: the bar takes the controls' place for a moment (the island keeps its size).
                 LyricsSyncBar(lyrics: lyrics)
                     .transition(.opacity)
+            } else if store.opensAppToPlay {
+                OpenToPlayButton(name: store.sourceName ?? "the app", playing: store.isPlaying, action: store.openSourceApp)
             } else {
             TransportRow(store: store, modes: modes, sideButtons: settings.sideButtons, pagePosition: paging.position,
                          onOutput: { showingOutputs = true })
@@ -104,6 +134,61 @@ struct ExpandedMediaView: View {
         }
         .padding(14)  // 14 (was 16): fits the tab's one height, 2026-11-24
         .padding(.top, underNotch ? IslandMetrics.notchPageTop - 14 : 0)  // under a notch: 8 pt under the camera row
+    }
+
+    /// The bar for the player one step to `side` (-1 left, +1 right), or nothing at an end.
+    @ViewBuilder private func edge(_ side: Int) -> some View {
+        if let choice = store.neighbour(side) {
+            PlayerEdge(side: side, name: store.appName(of: choice) ?? "the other player",
+                       playing: store.playingChoices.contains(choice), tone: store.appTone(of: choice).map(Color.init),
+                       pull: pull(towards: side)) {
+                showPlayer(choice)
+            }
+        } else {
+            Color.clear.frame(width: PlayerEdge.width, height: 1)
+        }
+    }
+
+    /// Your fingers moving sideways on the song: it follows them.
+    private func swipeChanged(_ dx: Double) {
+        guard store.choices.count > 1, !reduceMotion else { return }
+        let step = dx < 0 ? 1 : -1
+        let hasNext = store.choices.firstIndex(of: store.source).map { store.choices.indices.contains($0 + step) } ?? false
+        playerSlide = DayPaging.follow(dx) * (hasNext ? 1 : 0.3)  // at an end it only gives a little
+    }
+
+    /// Your fingers lifting: far or fast enough, the next player; otherwise the song springs back.
+    private func swipeEnded(_ dx: Double, speed: Double) {
+        let step = CalendarRules.daySwipe(dx: dx, speed: speed)
+        guard step != 0, let target = store.choices.firstIndex(of: store.source).map({ $0 + step }),
+              store.choices.indices.contains(target) else {
+            withAnimation(DayPaging.settle) { playerSlide = 0 }
+            return
+        }
+        showPlayer(store.choices[target], haptic: true, speed: speed)
+    }
+
+    /// How far a swipe has gone towards `side`, 0…1. Fingers moving left (the song going left) reach for the right.
+    private func pull(towards side: Int) -> CGFloat {
+        guard playerSlide != 0, side == (playerSlide < 0 ? 1 : -1) else { return 0 }
+        return min(abs(playerSlide) / DayPaging.reach, 1)
+    }
+
+    /// Shows another player: its song comes in from the side it's on and settles with the Calendar's small bounce.
+    private func showPlayer(_ choice: NowPlayingSource, haptic: Bool = false, speed: Double = 0) {
+        let from = store.choices.firstIndex(of: store.source) ?? 0
+        let to = store.choices.firstIndex(of: choice) ?? 0
+        store.showPlayer(choice)
+        tips?.learned(.players)
+        if haptic { NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now) }
+        guard !reduceMotion else {
+            playerSlide = 0
+            return
+        }
+        var jump = Transaction()
+        jump.disablesAnimations = true
+        withTransaction(jump) { playerSlide = to > from ? PlayerPaging.entry : -PlayerPaging.entry }
+        withAnimation(PlayerPaging.landing(speed: speed)) { playerSlide = 0 }
     }
 
     /// The other pair of buttons beside the controls (your pick, 2026-10-05). It's the setting in Settings → Media &
@@ -226,7 +311,7 @@ extension ExpandedMediaView {
                         .font(.system(size: 14, weight: .semibold))
                 }
                 MarqueeText(trigger: store.item?.identity, gap: 42) {
-                    Text(store.item?.artist ?? "")
+                    Text(store.opensAppToPlay ? "\(store.isPlaying ? "Playing" : "Paused") in \(store.sourceName ?? "its app")" : store.item?.artist ?? "")
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
                 }
@@ -310,4 +395,87 @@ struct ExpandingArtwork: View {
             }
             .padding(-4)
     }
+}
+
+/// One other player, as a short bar at the island's edge (your pick, 2026-12-10: option C, stretching). Lit while that
+/// player plays, dim when it's paused; no icon, so only the shown player's app icon is in the island. A swipe towards it
+/// stretches it, as if you're pulling that player in; a click shows it (the click path every gesture needs).
+struct PlayerEdge: View {
+    static let width: CGFloat = 14
+    let side: Int
+    let name: String
+    let playing: Bool
+    /// The app's own colour, shown while it plays (your pick A, 2026-12-11); nil keeps the bar white.
+    var tone: Color? = nil
+    /// 0 at rest, 1 when the swipe has gone as far as it goes.
+    let pull: CGFloat
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            // Playing: the app's colour (white 70% for an icon without one). Paused: white 38%, so colour always means
+            // "sound is coming from there" (your picks, 2026-12-11).
+            Capsule()
+                .fill(fill)
+                .frame(width: 3 + 2 * pull, height: 22 + 26 * pull)
+                .offset(x: CGFloat(-side) * 3 * pull)  // leans in, towards the song
+                .frame(width: Self.width, height: 52)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("Show \(name)")
+        .accessibilityLabel("Show \(name)")
+        .accessibilityValue(playing ? "Playing" : "Paused")
+    }
+
+    private var fill: Color {
+        if playing, let tone { return tone.opacity(0.85 + 0.15 * Double(pull)) }
+        return Color.white.opacity((playing ? 0.70 : 0.38) + 0.35 * Double(pull))
+    }
+}
+
+/// A kept video's one control (your pick 1, 2026-12-11): Brim can't press play in that app from here, so it says what
+/// happens. Same height as the controls it replaces, so the island keeps its size.
+struct OpenToPlayButton: View {
+    let name: String
+    /// A kept video that still plays (Brim can't pause it from here): just "Open Dia".
+    var playing = false
+    let action: () -> Void
+
+    private var label: String { playing ? "Open \(name)" : "Open \(name) to play" }
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                Image(systemName: playing ? "arrow.up.forward.app" : "play.fill").font(.system(size: 11, weight: .semibold))
+                Text(label).font(.system(size: 13, weight: .semibold))
+            }
+            .foregroundStyle(.black)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 7)
+            .background(Capsule().fill(.white))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .frame(maxWidth: .infinity)
+        .frame(height: 34)
+        .help(playing ? "Brings \(name) forward" : "Brings \(name) forward; press play there")
+        .accessibilityLabel(label)
+    }
+}
+
+/// The new player's song landing after a swipe (2026-12-11, from your recording): closer (36 pt, was the Calendar's
+/// 50) and firmer (no visible wobble), carrying on at the speed your fingers lifted, so it reads as one motion.
+enum PlayerPaging {
+    static let entry: CGFloat = 36
+    static let duration = 0.28
+    static let bounce = 0.14  // ≈ damping 0.86
+
+    /// `speed`: the fingers' sideways speed as they lifted (points a second); 0 for a click.
+    static func landing(speed: Double) -> Animation {
+        .interpolatingSpring(duration: duration, bounce: bounce, initialVelocity: initialVelocity(speed: speed))
+    }
+
+    /// As a share of the distance left (what the spring takes), capped so a hard flick doesn't overshoot.
+    static func initialVelocity(speed: Double) -> Double { min(abs(speed) / Double(entry), 8) }
 }

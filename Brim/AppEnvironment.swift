@@ -39,6 +39,9 @@ final class AppEnvironment {
     let settings = SettingsModel(launcher: LaunchAtLoginService())
     /// The sound outputs for the output picker (C1).
     let audioOutputs = AudioOutputsStore(service: CoreAudioOutputsService())
+    /// Each app's own level on the Sound page (2026-12-11). Taps nothing until you turn an app down.
+    private(set) lazy var appVolumes = AppVolumesStore(service: CoreAudioAppTaps(), players: playerControls,
+                                                               running: AppVolumesStore.openApps)
     /// The Mac's battery notices (P-4).
     lazy var battery = BatteryStore(service: IOKitBatteryService(), island: island)
     /// AirPods and headphones connecting, with their battery (P-4).
@@ -151,6 +154,9 @@ final class AppEnvironment {
         nowPlaying = NowPlayingStore(service: nowPlayingService, island: island,
                                      players: DistributedPlayerAnnouncements(), controls: playerControls,
                                      coverSource: SpotifyCovers(web: spotifyWeb, controls: playerControls))
+        // Trial (your ask, 2026-12-12): YouTube's own still for a video in Dia, from i.ytimg.com. Off unless
+        // `sharperVideoCovers` is set, which only Brim Dev has; daily Brim never asks Dia or i.ytimg.com.
+        if UserDefaults.standard.bool(forKey: "sharperVideoCovers") { nowPlaying.videoCovers = DiaVideoCovers() }
         hud = HUDStore(volume: volumeService, island: island)
         keyTakeover = KeyTakeover(keys: mediaKeys, volume: volumeService, brightness: brightnessService, hud: hud)
         lyrics = LyricsStore(service: lyricsService, nowPlaying: nowPlaying)
@@ -293,12 +299,17 @@ final class AppEnvironment {
             let wanted = self.islandSettings.quickAdd && self.islandSettings.quickAddShortcut
             let taken = !self.quickAddHotKey.setEnabled(wanted)
             if self.islandSettings.quickAddShortcutTaken != taken { self.islandSettings.quickAddShortcutTaken = taken }
+            // The empty box teaches it (v5, 2026-12-11), only while it's really Brim's.
+            self.quickAdd.shortcutName = wanted && !taken ? "⌃⌥N" : nil
         }
         // ⌃ + the volume keys: only the music app's own volume, shown in Brim's HUD with a note (2026-11-17).
         keyTakeover.musicVolumeKey = { [weak self] up, fine in self?.appVolume.step(up: up, fine: fine) ?? false }
         appVolume.onStep = { [weak self] level, player in
             self?.hud.appVolumeChanged(to: level, app: player == .spotify ? "Spotify" : "Music")
         }
+        // One level for Spotify and Music: ⌃ + volume moves the Sound page's bar, and the bar is where ⌃ steps from.
+        appVolume.onLevelSet = { [weak self] level, player in self?.appVolumes.playerLevelChanged(level, for: player) }
+        appVolumes.onPlayerLevelSet = { [weak self] level, player in self?.appVolume.adopt(level, for: player) }
         appVolume.start()
         // Esc in the full-screen player first closes the lyrics timing bar, if it's open.
         fullScreenPlayer.escapeFirst = { [weak self] in
@@ -349,6 +360,9 @@ final class AppEnvironment {
             nowPlaying.seed(state)
         }
         audioOutputs.start()
+        audioOutputs.apps = appVolumes
+        appVolumes.onAudibleChange = { [weak self] apps in self?.nowPlaying.setAudibleApps(apps) }
+        appVolumes.start()
         // Settings → Notices → Battery.
         observe { [weak self] in
             guard let self else { return }
@@ -499,6 +513,23 @@ final class AppEnvironment {
             runAXDump(into: file)
         }
         #endif
+        #if DEBUG
+        // Brim Dev: after the full-screen player closes, what the island's window does (your report, 2026-12-12: the
+        // island was gone until you pushed the edge).
+        fullScreenPlayer.onClosed = { [weak self] in
+            for delay in [0.5, 2.0, 5.0] {
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                    guard let self else { return }
+                    Log.island.notice("After the player +\(delay, privacy: .public)s: \(self.islandWindow.debugState(), privacy: .public)")
+                }
+            }
+        }
+        if CommandLine.arguments.contains("--player-round-trip") {
+            // Debug: open the full-screen player 3 s in, close it 3 s later, then say what the island's window is doing.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in self?.fullScreenPlayer.open() }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self] in self?.fullScreenPlayer.close() }
+        }
+        #endif
         if CommandLine.arguments.contains("--open-fullscreen") {
             // Debug: open the full-screen player at launch, for measuring it.
             DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in self?.fullScreenPlayer.open() }
@@ -530,6 +561,15 @@ final class AppEnvironment {
             DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
                 self?.island.open(page: page)
                 self?.islandWindow.debugHold(for: capture == nil ? 30 : 6)
+            }
+            // `--quick-add "<words>"` with `--hold-island calendar`: Quick add open with those words typed (v5 check,
+            // 2026-12-11), so the real form can be screenshotted without ⌃⌥N (your Brim owns it).
+            if page == .calendar, let at = CommandLine.arguments.firstIndex(of: "--quick-add"), at + 1 < CommandLine.arguments.count {
+                let words = CommandLine.arguments[at + 1]
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
+                    self?.quickAdd.open()
+                    self?.quickAdd.text = words
+                }
             }
             #if DEBUG
             // `--switch-look <glass|black|blackPill>`: 4 s in, change the look the way Settings does, with the island
@@ -806,8 +846,12 @@ extension AppEnvironment {
     /// Island (music page), then each Settings page, then the full-screen player; writes AXDump's text to `file`.
     func runAXDump(into file: String) {
         var text = ""
-        let after = { (seconds: Double, work: @escaping () -> Void) in
-            DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: work)
+        // A main-actor task, not DispatchQueue: its closure must be @Sendable, and these steps share `text`.
+        let after = { (seconds: Double, work: @escaping @MainActor () -> Void) in
+            _ = Task { @MainActor in
+                try? await Task.sleep(for: .seconds(seconds))
+                work()
+            }
         }
         after(2) { [self] in
             island.open(page: .music)

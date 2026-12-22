@@ -71,21 +71,21 @@ struct KeyTakeoverTests {
         #expect(MediaKeyPress.decode(data1: 0x0000_0A00, optionShift: false, control: true)?.control == true)
     }
 
-    @Test func volumeKeysStepFivePercentAndShowBrimsHUD() {
+    @Test func volumeKeysStepASegmentAndShowBrimsHUD() {
         let rig = makeRig()
         #expect(rig.takeover.handle(press(.volumeUp)))  // swallowed: macOS never sees it
-        #expect(rig.volume.state?.level == 0.45)
+        #expect(rig.volume.state?.level == 0.5)                          // 7/16 → 8/16
         #expect(rig.island.surface == .compact(.hud(.volume)))
         #expect(rig.takeover.handle(press(.volumeDown)))
-        #expect(rig.volume.state?.level == 0.40)
+        #expect(rig.volume.state?.level == 0.4375)
     }
 
-    @Test func optionShiftStepsTwoPercent() {
+    @Test func optionShiftStepsAQuarterSegment() {
         let rig = makeRig()
         _ = rig.takeover.handle(press(.volumeUp, fine: true))
-        #expect(rig.volume.state?.level == 0.44)
+        #expect(rig.volume.state?.level == 0.453125)                   // 28/64 → 29/64
         _ = rig.takeover.handle(press(.brightnessDown, fine: true))
-        #expect(rig.brightness.value == 0.60)
+        #expect(rig.brightness.value == 0.609375)                      // 61.73% → 39/64
     }
 
     @Test func muteTogglesAndAVolumeKeyUnmutes() {
@@ -108,8 +108,8 @@ struct KeyTakeoverTests {
     @Test func brightnessKeysStepAndShowBrimsHUD() {
         let rig = makeRig()
         #expect(rig.takeover.handle(press(.brightnessUp)))
-        #expect(rig.brightness.value == 0.65)
-        #expect(rig.hud.brightness == BrightnessState(level: 0.65))
+        #expect(rig.brightness.value == 0.625)
+        #expect(rig.hud.brightness == BrightnessState(level: 0.625))
         #expect(rig.island.surface == .compact(.hud(.brightness)))
     }
 

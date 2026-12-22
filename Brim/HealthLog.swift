@@ -113,6 +113,7 @@ final class HealthLog {
         entry["source"] = switch nowPlaying.source {
         case .system: "system"
         case .player(let player): player == .spotify ? "spotify" : "music"
+        case .remembered: "kept"  // a paused video macOS let go of; no app name in the log
         }
         entry["keys"] = String(describing: environment.keyTakeover.access)
         entry["keyPresses"] = environment.keyTakeover.handledPresses

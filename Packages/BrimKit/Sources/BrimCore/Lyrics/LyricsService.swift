@@ -258,12 +258,17 @@ public enum LRCLIBVersions {
     /// where some lines differ, then other lyrics. Nil when no reply can be read.
     public static func decode(_ replies: [Data], duration: TimeInterval, current: LyricsVersion?) -> [LyricsVersion]? {
         var versions = current.map { [$0] } ?? []
+        // Lyrics in use from another cut (`wordsOfAnotherCut`, up to 10 s off) get the same reach for their other
+        // versions (your report, 2026-12-12: Spotify's copy of one song is ~263 s, every LRCLIB upload 268–272 s, so
+        // the Hindi ones never showed, only the English translation in use).
+        let currentLength = current.flatMap { try? JSONSerialization.jsonObject(with: $0.record) as? [String: Any] }?["duration"] as? Double
+        let window = currentLength.map { abs($0 - duration) > 2 ? 10.0 : 2.0 } ?? 2
         var readable = replies.isEmpty
         for reply in replies {
             guard let entries = try? JSONSerialization.jsonObject(with: reply) as? [[String: Any]] else { continue }
             readable = true
             for entry in entries {
-                guard let length = entry["duration"] as? Double, abs(length - duration) <= 2,
+                guard let length = entry["duration"] as? Double, abs(length - duration) <= window,
                       let version = LyricsVersion(object: entry),
                       !versions.contains(where: { $0.id == version.id || $0.hasSameTiming(as: version) }) else { continue }
                 versions.append(version)

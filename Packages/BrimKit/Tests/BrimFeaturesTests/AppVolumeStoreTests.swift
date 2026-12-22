@@ -59,7 +59,22 @@ struct AppVolumeStoreTests {
         #expect(volume.step(up: false, fine: false))
         // Waits for it (up to 2 s), never a fixed pause: a busy Mac made a 0.2 s one fail once (2026-11-17).
         for _ in 0..<200 where await controls.sent.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
-        #expect(await controls.sent.last == 55)                               // 60 → 55: Spotify, not the Mac
+        #expect(await controls.sent.last == 56)                               // 60 → 9/16 (56%): Spotify, not the Mac
+    }
+
+    /// Your report, 2026-12-11: ⌃ + volume and the Sound page's bar are one level, both ways.
+    @Test func controlVolumeTellsTheSoundPageAndStepsFromTheBar() async throws {
+        let (volume, controls) = store(app: "com.spotify.client")
+        var told: [Double] = []
+        volume.onLevelSet = { level, _ in told.append(level) }
+        #expect(volume.step(up: false, fine: false))                 // reads 60 → 9/16
+        for _ in 0..<200 where told.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(told == [0.5625])                                      // the bar follows at once
+        volume.adopt(0.2, for: .spotify)                              // you dragged the bar to 20
+        #expect(volume.step(up: true, fine: false))                   // steps from 20, not from 56
+        #expect(told.last == 0.25)
+        for _ in 0..<200 where await controls.sent.last != 25 { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(await controls.sent.last == 25)
     }
 
     /// Your report, 2026-11-17: Music came back loud after a pause and play. Back at its old level → yours again;
@@ -67,21 +82,21 @@ struct AppVolumeStoreTests {
     @Test func yourLevelSurvivesAResume() async throws {
         let (volume, controls) = store(app: "com.apple.Music")
         volume.resumeCheckDelay = .milliseconds(10)
-        #expect(volume.step(up: false, fine: false))                 // 60 → 55
+        #expect(volume.step(up: false, fine: false))                 // 60 → 9/16 (56)
         for _ in 0..<200 where await controls.sent.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
         await controls.appChanged(to: 60)                             // Music jumps back on resume
         volume.resumed(.music)
         for _ in 0..<200 where await controls.sent.count < 2 { try await Task.sleep(for: .milliseconds(10)) }
-        #expect(await controls.sent == [55, 55])                      // set again
+        #expect(await controls.sent == [56, 56])                      // set again
 
         await controls.appChanged(to: 30)                             // you turned it down in Music itself
         volume.resumed(.music)
         try await Task.sleep(for: .milliseconds(150))
-        #expect(await controls.sent == [55, 55])                      // left alone
+        #expect(await controls.sent == [56, 56])                      // left alone
         await controls.appChanged(to: 60)
         volume.resumed(.music)                                        // and forgotten: no more resets
         try await Task.sleep(for: .milliseconds(150))
-        #expect(await controls.sent == [55, 55])
+        #expect(await controls.sent == [56, 56])
     }
 
     @Test func anotherAppKeepsTheMacsVolume() async throws {

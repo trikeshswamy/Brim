@@ -45,6 +45,25 @@ struct NowPlayingStoreTests {
         #expect(fake.performed.isEmpty)
     }
 
+    /// A Safari video whose player shows Brim no buttons (a private window, 2026-12-16): play/pause brings Safari
+    /// forward, and nothing reaches macOS's route (it would start a paused Spotify).
+    @Test func aVideoWithoutButtonsOpensSafariInstead() async {
+        let fake = FakeNowPlayingService()
+        let store = NowPlayingStore(service: fake, island: IslandCoordinator())
+        var opened: [String] = []
+        store.openApp = { opened.append($0) }
+        store.handle(.item(NowPlaying(title: "Private video", artist: "Safari", bundleIdentifier: "com.apple.Safari",
+                                      isPlaying: true, supportsSeeking: false, supportsPlayPause: false)))
+        #expect(store.opensAppToPlay)
+        store.togglePlayPause()
+        store.skipForward()
+        store.seek(to: 30)
+        try? await Task.sleep(for: .milliseconds(30))
+        #expect(opened == ["com.apple.Safari"])
+        #expect(fake.performed.isEmpty)
+        #expect(fake.seeks.isEmpty)
+    }
+
     /// Your pick (2026-10-02, 0.17.4): music never widens the island, like the iPhone's Dynamic Island.
     @Test func musicStartingNeverWidensTheIsland() {
         let (store, island) = makeStore()

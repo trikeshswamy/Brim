@@ -16,7 +16,9 @@ final class Updates {
     private let delegate = UpdateChannelsDelegate()
 
     init() {
-        #if DEBUG
+        // Off in debug builds and in your daily Brim (DAILY, set by scripts/install-daily.sh, your pick 2026-12-11):
+        // that one updates from this repo, never from the public download.
+        #if DEBUG || DAILY
         let start = false
         #else
         let start = true
@@ -27,10 +29,10 @@ final class Updates {
 
     /// Settings → About → Check for Updates…
     func check() {
-        #if DEBUG
+        #if DEBUG || DAILY
         let alert = NSAlert()
-        alert.messageText = "Updates are off in debug builds"
-        alert.informativeText = "Release builds check the public repo's latest release once a day."
+        alert.messageText = "Updates are off in this build"
+        alert.informativeText = "It updates with scripts/install-daily.sh. The public Brim checks for updates once a day."
         alert.runModal()
         #else
         controller.checkForUpdates(nil)

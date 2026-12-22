@@ -53,8 +53,9 @@ Brim keeps what it knows on your Mac. It goes online only for these:
 | github.com | Checking for updates, once a day | Brim's version number |
 | Spotify | Only if you connect it | Your Spotify sign-in, kept in your Keychain |
 
-Each permission (Accessibility, Automation, Calendars, Bluetooth, Notifications) is asked only when you turn on what
-needs it.
+Each permission (Accessibility, Automation, Calendars, Bluetooth, Notifications, Screen & System Audio Recording) is
+asked only when you turn on what needs it. Screen & System Audio Recording is asked the first time you turn an app
+other than Spotify or Music down in Sound: it changes that app's volume only, and nothing is recorded or saved.
 
 ## Help, ideas and bugs
 

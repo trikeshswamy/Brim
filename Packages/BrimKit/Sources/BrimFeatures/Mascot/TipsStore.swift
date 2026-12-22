@@ -15,10 +15,13 @@ public final class TipsStore {
         public var page: ExpandedPage
         public var hasSong: Bool
         public var lyricsShowing: Bool
-        public init(page: ExpandedPage, hasSong: Bool, lyricsShowing: Bool) {
+        /// How many players the Music tab can swipe between.
+        public var players: Int
+        public init(page: ExpandedPage, hasSong: Bool, lyricsShowing: Bool, players: Int = 1) {
             self.page = page
             self.hasSong = hasSong
             self.lyricsShowing = lyricsShowing
+            self.players = players
         }
     }
 
@@ -51,7 +54,7 @@ public final class TipsStore {
                 guard seen.count < Tip.allCases.count, settings.tipsEnabled else { return }  // nothing left to say
                 let on = showing()
                 guard let tip = TipRules.next(seen: seen, page: on.page, hasSong: on.hasSong,
-                                              lyricsShowing: on.lyricsShowing) else {
+                                              lyricsShowing: on.lyricsShowing, players: on.players) else {
                     // Nothing fits what's on screen: look again in a moment (you may turn lyrics on, start a song).
                     try? await Task.sleep(for: .seconds(1))
                     continue

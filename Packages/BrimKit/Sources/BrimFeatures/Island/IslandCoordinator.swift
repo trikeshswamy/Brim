@@ -20,6 +20,9 @@ public final class IslandCoordinator {
     public var bubblesHidden: Bool { !hiddenBubbles.isEmpty }
     /// The slim line is showing kept music (its line); false when it only carries Live Activity marks.
     public private(set) var slimCarriesMusic = false
+    /// The pointer is on the resting pill: it grows 2 pt at once, while the 250 ms rest still decides whether it opens
+    /// (2026-12-11, your OK: Apple's "answer the pointer the moment it arrives"). Only the pill's size reads this.
+    public private(set) var pointerOnPill = false
     /// The hand-off after the welcome is pointing at the island: resting Brim opens its eyes (2026-11-11).
     public var spotlit = false
     /// Your pointer is in the menu bar outside Brim (or a menu is open): the wings fade out so every menu title and
@@ -44,6 +47,20 @@ public final class IslandCoordinator {
 
     /// Whether anything is playing right now, as last reported by the Now Playing store.
     public var media: MediaPresence { state.media }
+
+    /// The island is opening because your hand pushed up on the trackpad: only then does it overshoot a little
+    /// (2026-12-11, your OK: Apple keeps a bounce for motion that carries momentum). Cleared once it closes.
+    public private(set) var openedByPush = false
+
+    /// What's opening the island: a push (bounces) or a rest, click or shortcut (settles without a wobble).
+    public func noteOpening(byPush: Bool) {
+        openedByPush = byPush
+    }
+
+    public func pointerOnPillChanged(_ on: Bool) {
+        guard on != pointerOnPill else { return }
+        pointerOnPill = on
+    }
 
     public func hoverChanged(_ hovering: Bool) {
         guard hovering != state.isHovering else { return }
@@ -241,6 +258,7 @@ public final class IslandCoordinator {
         let music = next == .slim && (IslandRules.showsKeptPill(state, at: date) || restingLine)
         if music != slimCarriesMusic { slimCarriesMusic = music }
         if next != surface {
+            if !next.isExpanded { openedByPush = false }  // the next opening decides its own motion
             surface = next
             onSurfaceChange?(next)
             Log.island.notice("Island → \(String(describing: next), privacy: .public)")  // kept: user-reported looks can be traced

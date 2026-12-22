@@ -253,3 +253,49 @@ struct QuickAddPicksTests {
         #expect(d.summary(now: now, calendar: calendar, locale: Locale(identifier: "en_US")).hasSuffix("· Work"))
     }
 }
+
+extension QuickAddParserTests {
+    // MARK: v5 (your pick, 2026-12-11): the guess and its reason
+
+    @Test func guessesFromYourWordsAndSaysWhy() {
+        func g(_ text: String) -> QuickAddGuess { QuickAddParser.guess(text) }
+        #expect(g("call mom 5pm") == QuickAddGuess(kind: .reminder, reason: .toDo("call")))
+        #expect(g("lunch with Sam tomorrow 1pm") == QuickAddGuess(kind: .event, reason: .with("Sam")))
+        #expect(g("dentist friday 4pm") == QuickAddGuess(kind: .event, reason: .place("dentist")))
+        #expect(g("pay rent by friday") == QuickAddGuess(kind: .reminder, reason: .toDo("pay")))
+        #expect(g("rent due by friday") == QuickAddGuess(kind: .reminder, reason: .deadline))
+        #expect(g("team sync 2-3pm") == QuickAddGuess(kind: .event, reason: .endTime))
+        #expect(g("Sam's birthday dec 5") == QuickAddGuess(kind: .event, reason: .occasion("birthday")))
+        #expect(g("book dentist appointment") == QuickAddGuess(kind: .reminder, reason: .toDo("book")))   // a to-do first
+        #expect(g("email Sam with notes") == QuickAddGuess(kind: .reminder, reason: .toDo("email")))
+        #expect(g("help with homework") == QuickAddGuess(kind: .reminder, reason: .nothing))   // not a person
+        #expect(g("chat with mom") == QuickAddGuess(kind: .event, reason: .with("Mom")))
+        #expect(g("gym 6pm") == QuickAddGuess(kind: .event, reason: .place("gym")))
+        #expect(g("milk") == QuickAddGuess(kind: .reminder, reason: .nothing))
+        #expect(g("pottery 6pm").kind == .reminder)
+        #expect(QuickAddParser.guess("pottery 6pm", learned: ["pottery": .event]) == QuickAddGuess(kind: .event, reason: .learned("pottery")))
+        #expect(g("lunch with Sam 1pm").because == "It’s with Sam")
+        #expect(g("Sam's bday").because == "A birthday is a day to mark")
+    }
+
+    @Test func theWordASwitchIsRememberedBy() {
+        #expect(QuickAddParser.learnKey("gym 6pm") == "gym")
+        #expect(QuickAddParser.learnKey("tomorrow 5pm gym") == "gym")
+        #expect(QuickAddParser.learnKey("5pm @work call") == "call")
+        #expect(QuickAddParser.learnKey("6pm") == nil)
+    }
+
+    @Test func inTwoHours() throws {
+        let now = at(23, 14, 10)
+        func draft(_ text: String) -> QuickAddDraft? { QuickAddParser.parse(text, kind: .reminder, now: now, calendar: calendar) }
+        let d = try #require(draft("stretch in 2 hours"))
+        #expect(d.title == "stretch" && d.start == at(23, 16, 10) && !d.movedToTomorrow)
+        #expect(try #require(draft("tea in 30 min")).start == at(23, 14, 40))
+        #expect(try #require(draft("tea in 45m")).start == at(23, 14, 55))
+        #expect(try #require(draft("call back in an hour")).start == at(23, 15, 10))
+        #expect(try #require(draft("call back in half an hour")).start == at(23, 14, 40))
+        #expect(try #require(draft("late check in 11 hours")).start == at(24, 1, 10))   // past midnight: tomorrow
+        #expect(try #require(draft("trip in 3 days")).day == at(26, 0, 0))              // days still mean a day
+        #expect(QuickAddParser.guess("stretch in 2 hours").kind == .reminder)
+    }
+}

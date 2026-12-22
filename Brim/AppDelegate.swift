@@ -5,6 +5,8 @@ import BrimCore
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var environment: AppEnvironment?
     private var terminationSignal: DispatchSourceSignal?
+    /// Brim Dev only: your daily Brim stays closed while it runs.
+    private let dailyStandIn = DailyBrimStandIn()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Hover hints show after 0.25 s instead of macOS's ~1.5–3 s (your check, 2026-10-01: the ★'s reason took
@@ -13,6 +15,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         #if DEBUG
         if SafariScanBench.runIfRequested() { return }
         #endif
+        dailyStandIn.start()
         let environment = AppEnvironment()
         self.environment = environment
         NSApp.mainMenu = makeMainMenu()
@@ -35,6 +38,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         environment?.stop()
+        dailyStandIn.stop()
         Log.app.notice("Brim quit")
     }
 

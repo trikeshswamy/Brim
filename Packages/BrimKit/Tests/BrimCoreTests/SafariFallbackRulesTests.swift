@@ -20,4 +20,12 @@ struct SafariFallbackRulesTests {
         #expect(SafariFallbackRules.interval(webAudioPlaying: true) == 1)
         #expect(SafariFallbackRules.interval(webAudioPlaying: false) == 2)
     }
+
+    /// A video with no buttons to read (2026-12-16) is shown only while Safari's own sound was heard in the last minute.
+    @Test func aVideoWithoutButtonsNeedsSafarisOwnSound() {
+        #expect(!SafariFallbackRules.keepsVideoOnly(safariLastHeard: nil, now: now))  // another app's web view
+        #expect(SafariFallbackRules.keepsVideoOnly(safariLastHeard: now, now: now))
+        #expect(SafariFallbackRules.keepsVideoOnly(safariLastHeard: now.addingTimeInterval(-59), now: now))
+        #expect(!SafariFallbackRules.keepsVideoOnly(safariLastHeard: now.addingTimeInterval(-61), now: now))
+    }
 }

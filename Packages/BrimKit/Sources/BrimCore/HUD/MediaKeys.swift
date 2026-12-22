@@ -58,20 +58,31 @@ public struct MediaKeyPress: Equatable, Sendable {
     }
 }
 
-/// Brim's volume and brightness steps (your choice, 2026-09-29): 5% per press, 2% with Option-Shift.
-/// A press moves to the next multiple of the step in its direction, so an in-between level
-/// (set by a slider or another app) snaps onto the grid. Worked out in whole percents to avoid rounding drift.
+/// Brim's volume and brightness steps, macOS's own (your pick, 2026-12-12; was 5% and 2% since 2026-09-29): 16 per
+/// range, one segment of the HUD's bar, and 64 with Option-Shift, a quarter of a segment. 5% never lined up with 16
+/// segments, so some presses changed nothing you could see. A press moves to the next step in its direction, so an
+/// in-between level (set by a slider or another app) snaps onto the grid. Worked out in whole steps (64ths are exact
+/// in a Double) to avoid rounding drift.
 public enum LevelStep {
-    public static let normalPercent = 5
-    public static let finePercent = 2
+    public static let steps = 16
+    public static let fineSteps = 64
 
     public static func next(from level: Double, up: Bool, fine: Bool) -> Double {
-        let step = fine ? finePercent : normalPercent
-        let position = level * 100 / Double(step)
+        let count = fine ? fineSteps : steps
+        let position = level * Double(count)
         // CoreAudio and DisplayServices keep levels as 32-bit floats: 80% can read back as 79.999995%.
         // Within 0.01% of a step counts as on it, so every press moves a full step (found by the self-test).
-        let tolerance = 0.01 / Double(step)
-        let steps = up ? Int((position + tolerance).rounded(.down)) + 1 : Int((position - tolerance).rounded(.up)) - 1
-        return Double(min(max(steps * step, 0), 100)) / 100
+        let tolerance = 0.0001 * Double(count)
+        let next = up ? Int((position + tolerance).rounded(.down)) + 1 : Int((position - tolerance).rounded(.up)) - 1
+        return Double(min(max(next, 0), count)) / Double(count)
+    }
+
+    /// For an app that keeps its volume in whole percents (Spotify, Music): a quarter step is 1.56%, so one could round
+    /// back to the percent it came from and the key would seem stuck. Steps on until the whole percent changes.
+    public static func nextWholePercent(from level: Double, up: Bool, fine: Bool) -> Double {
+        let start = Int((level * 100).rounded())
+        var next = Self.next(from: level, up: up, fine: fine)
+        while Int((next * 100).rounded()) == start, next > 0, next < 1 { next = Self.next(from: next, up: up, fine: fine) }
+        return next
     }
 }

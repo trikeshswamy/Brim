@@ -13,7 +13,7 @@ final class IslandPanel: NSPanel {
         hasShadow = false                   // SwiftUI draws the island's own shadow
         isMovable = false
         hidesOnDeactivate = false
-        collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
+        collectionBehavior = Self.everyDesktop
         ignoresMouseEvents = true           // the window controller turns this on only while expanded
         allowsToolTipsWhenApplicationIsInactive = true  // Brim is never the active app; without this no hover hint shows
     }
@@ -22,6 +22,20 @@ final class IslandPanel: NSPanel {
     var takesKeyboard = false
     override var canBecomeKey: Bool { takesKeyboard }
     override var canBecomeMain: Bool { false }
+}
+
+extension NSWindow {
+    /// On every Desktop (Space), over full-screen apps, never in ⌘` and never moved by Mission Control.
+    static let everyDesktop: NSWindow.CollectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
+
+    /// Asks the window server again for every Desktop. Your daily Brim's island was found on Desktop 1 only
+    /// (2026-12-12), its pointer strip still on both: the flag was still set in AppKit, the window server had lost it.
+    /// Clearing first makes it a real change (the same value again could be skipped); checked to bring a pinned
+    /// panel back to both Desktops.
+    func joinEveryDesktop() {
+        collectionBehavior = []
+        collectionBehavior = Self.everyDesktop
+    }
 }
 
 /// Lets the first click on a button work even though Brim is never the active app.

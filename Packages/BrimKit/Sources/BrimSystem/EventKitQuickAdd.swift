@@ -1,3 +1,4 @@
+import AppKit
 import EventKit
 import Foundation
 import BrimCore
@@ -39,6 +40,30 @@ public final class EventKitQuickAdd: QuickAddService {
     }
 
     public func allowDestinations(for kind: QuickAddKind) async -> Bool { await access(kind) }
+
+    public func defaultDestination(for kind: QuickAddKind) -> String? {
+        let type: EKEntityType = kind == .reminder ? .reminder : .event
+        guard EKEventStore.authorizationStatus(for: type) == .fullAccess else { return nil }
+        return (kind == .reminder ? store.defaultCalendarForNewReminders() : store.defaultCalendarForNewEvents)?.title
+    }
+
+    public func needsAccess(for kind: QuickAddKind) -> Bool {
+        EKEventStore.authorizationStatus(for: kind == .reminder ? .reminder : .event) == .notDetermined
+    }
+
+    /// Calendar: `ical://ekevent/<id>` (the link the agenda's rows use). Reminders: its own link to one reminder;
+    /// if macOS doesn't take it, Reminders opens on its own.
+    public func open(identifier: String, kind: QuickAddKind) {
+        let url: URL? = switch kind {
+        case .event: CalendarEvent.calendarAppURL(itemID: identifier)
+        case .reminder: identifier.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed)
+            .flatMap { URL(string: "x-apple-reminderkit://REMCDReminder/" + $0) }
+        }
+        if let url, NSWorkspace.shared.open(url) { return }
+        if let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: kind == .reminder ? "com.apple.reminders" : "com.apple.iCal") {
+            NSWorkspace.shared.openApplication(at: app, configuration: NSWorkspace.OpenConfiguration())
+        }
+    }
 
     /// "@Work" when it named one, else your default (the one Siri uses).
     private func target(_ draft: QuickAddDraft, type: EKEntityType, fallback: EKCalendar?) -> EKCalendar? {

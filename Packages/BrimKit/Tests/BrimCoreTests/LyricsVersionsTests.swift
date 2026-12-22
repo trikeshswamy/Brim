@@ -25,6 +25,24 @@ struct LyricsVersionsTests {
         #expect(versions.map(\.id) == [3, 1])
     }
 
+    @Test func lyricsFromAnotherCutListTheOtherCutsVersions() throws {
+        // Spotify's copy is 5–9 s shorter than every upload (a real case, 2026-12-12): the one in use is 268 s.
+        let other = Data("""
+        [
+          {"id": 10, "duration": 268.0, "syncedLyrics": "[00:18.52] one\\n[00:20.00] two"},
+          {"id": 11, "duration": 270.0, "syncedLyrics": "[00:18.00] ek\\n[00:21.00] do"},
+          {"id": 12, "duration": 269.0, "syncedLyrics": "[00:18.40] a\\n[00:22.00] b"},
+          {"id": 13, "duration": 280.0, "syncedLyrics": "[00:19.00] remix\\n[00:23.00] mix"}
+        ]
+        """.utf8)
+        let current = try #require(LyricsVersion(record: Data(#"{"id": 10, "duration": 268.0, "syncedLyrics": "[00:18.52] one\n[00:20.00] two"}"#.utf8)))
+        let versions = try #require(LRCLIBVersions.decode(other, duration: 263, current: current))
+        #expect(Set(versions.map(\.id)) == [10, 11, 12])   // the 280 s remix stays out
+        // At the song's own length, the narrow reach stays.
+        let exact = try #require(LyricsVersion(record: Data(#"{"id": 1, "duration": 214.0, "syncedLyrics": "[00:04.70] Hey!"}"#.utf8)))
+        #expect(!(try #require(LRCLIBVersions.decode(reply, duration: 213.6, current: exact))).map(\.id).contains(4))
+    }
+
     @Test func aVersionsRecordReadsBackLikeALookup() throws {
         let versions = try #require(LRCLIBVersions.decode(reply, duration: 214, current: nil))
         #expect(LRCLIBReply.decode(versions[1].record) == .found(.synced(versions[1].lines)))

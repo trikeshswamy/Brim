@@ -81,10 +81,11 @@ final class IslandWindowController {
     /// Quick add's form is open in the Calendar tab: the island is taller, and holds the keyboard.
     var quickAddHeight: () -> CGFloat? = { nil }
     private var swipeMonitor: Any?
-    /// The wings stepping aside for the menu bar (your pick, 2026-12-10): the pointer watch, the 0.6 s wait before they
-    /// come back, and whether another app's menu is open.
+    /// The wings stepping aside for the menu bar (your pick, 2026-12-10): the pointer watch, the short wait before they
+    /// come back (`wingsBackDelay`), and whether another app's menu is open.
     private var menuBarMonitor: Any?
     private var menuBarObservers: [NSObjectProtocol] = []
+    private var desktopObserver: NSObjectProtocol?
     private var wingsBack: Task<Void, Never>?
     private var otherAppMenuOpen = false
     private var swipeTravel = (dx: 0.0, dy: 0.0)
@@ -96,8 +97,53 @@ final class IslandWindowController {
         listenForMenuBar()
         reposition()
         strip.orderFrontRegardless()
+        listenForDesktops()
         // Re-runs whenever the island's surface or the HUD style changes.
         observe { [weak self] in self?.applyCurrentState() }
+    }
+
+    /// Shows the island on the Desktop you're on. If it isn't on this one (hidden, or stuck to another Desktop),
+    /// it asks for every Desktop first: a window macOS has pinned to one Desktop would otherwise come back only there.
+    private func bringPanelForward() {
+        if !panel.isVisible || !panel.isOnActiveSpace { panel.joinEveryDesktop() }
+        panel.orderFrontRegardless()
+    }
+
+    /// After each switch of Desktop: anything of Brim's that should show but isn't on this Desktop joins every one again
+    /// (your report, 2026-12-12: the island worked on Desktop 1 only). Logged, so the next time shows when it happened.
+    private func listenForDesktops() {
+        guard desktopObserver == nil else { return }
+        desktopObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.checkDesktop() }
+        }
+        #if DEBUG
+        // Brim Dev test: pins the island to the Desktop it starts on, the way your daily Brim's got stuck.
+        if CommandLine.arguments.contains("--pin-island") {
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(1))
+                self?.panel.collectionBehavior = [.stationary, .fullScreenAuxiliary, .ignoresCycle]
+                Log.island.notice("Debug: island pinned to this Desktop")
+            }
+        }
+        #endif
+    }
+
+    #if DEBUG
+    func debugState() -> String {
+        "surface \(coordinator.surface) visible \(panel.isVisible) onDesktop \(panel.isOnActiveSpace) alpha \(panel.alphaValue) "
+            + "wingsAside \(coordinator.wingsAside) strip \(strip.isVisible)/\(strip.alphaValue) "
+            + "brimActive \(NSApp.isActive) front \(NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "?")"
+    }
+    #endif
+
+    private func checkDesktop() {
+        for (name, window) in [("island", panel as NSWindow), ("pointer strip", strip as NSWindow)]
+        where window.isVisible && !window.isOnActiveSpace {
+            Log.island.notice("The \(name, privacy: .public) wasn't on this Desktop: it joins every Desktop again")
+            window.joinEveryDesktop()
+            window.orderFrontRegardless()
+        }
     }
 
     /// Called at start and whenever displays change (resolution, arrangement, lid).
@@ -173,19 +219,19 @@ final class IslandWindowController {
             // Visible, but opens like "nothing showing": only by the switches you left on.
             panel.ignoresMouseEvents = true
             setIslandTracking(nil)
-            panel.orderFrontRegardless()
+            bringPanelForward()
             strip.place(Self.topStrip(on: screen, topInset: panelTop, minWidth: restingWidth))
         case .compact:
             panel.ignoresMouseEvents = true
             setIslandTracking(nil)
-            panel.orderFrontRegardless()
+            bringPanelForward()
             let sides = sideBubbles()
             strip.place(Self.compactArea(on: screen, size: islandSize, topGap: topGap,
                                          ring: IslandMetrics.timerBubble(appearance: appearance, geometry: geometry),
                                          left: sides.hasLeft, right: sides.right != nil,
                                          topInset: panelTop))
         case .expanded:
-            panel.orderFrontRegardless()
+            bringPanelForward()
             strip.place(Self.topStrip(on: screen, topInset: panelTop, minWidth: restingWidth))
             setIslandTracking(islandSize, topGap: topGap)
         }
@@ -195,18 +241,27 @@ final class IslandWindowController {
         setAsideAlpha(aside, animated: IslandMetrics.isWinged(surface))
     }
 
+    /// The wings' fade still running, if any (see `setAsideAlpha`).
+    private var alphaFade: UUID?
+
     /// The wings' fade is the window's own alpha, not SwiftUI's opacity: a SwiftUI fade also rode the open/close spring,
     /// so an island opening right after the menu bar grew see-through for 0.3 s (your recording, 2026-12-10, 0:03).
     /// Anything that isn't resting snaps back to full at once.
     private func setAsideAlpha(_ aside: Bool, animated: Bool) {
         let target: CGFloat = aside ? 0 : 1
-        guard panel.alphaValue != target else { return }
+        // During a fade `alphaValue` already reads its end value, so a fade back still running isn't "done": the
+        // island opening in its first 0.25 s rode it and grew see-through (your recording, 2026-12-12, 0:03 and 0:08).
+        guard panel.alphaValue != target || (alphaFade != nil && !animated) else { return }
         // A zero-length group (not a plain set) also stops a fade still running.
-        NSAnimationContext.runAnimationGroup { context in
-            context.duration = animated ? (aside ? 0.15 : 0.25) : 0
+        let fade = UUID()
+        alphaFade = animated ? fade : nil
+        NSAnimationContext.runAnimationGroup({ context in
+            context.duration = animated ? (aside ? 0.15 : 0.2) : 0
             context.timingFunction = CAMediaTimingFunction(name: .easeOut)
             panel.animator().alphaValue = target
-        }
+        }, completionHandler: { [weak self] in
+            MainActor.assumeIsolated { if self?.alphaFade == fade { self?.alphaFade = nil } }
+        })
     }
 
     // MARK: - Opening from the top edge
@@ -228,6 +283,7 @@ final class IslandWindowController {
         restHeldBySwipe = false
         restAnchor = NSEvent.mouseLocation
         pushDistance = 0
+        answerPointer(true)
         startRestTimer()
     }
 
@@ -257,7 +313,14 @@ final class IslandWindowController {
         pointerInStrip = false
         restTimer?.cancel()
         pushDistance = 0
+        answerPointer(false)
         updateHover()
+    }
+
+    /// The pill grows 2 pt the moment the pointer arrives and shrinks back as it leaves (0.12 s); opening still waits
+    /// for the 250 ms rest, a push or a click. While the island opens, the open motion carries the pill's size.
+    private func answerPointer(_ on: Bool) {
+        withAnimation(.easeOut(duration: 0.12)) { coordinator.pointerOnPillChanged(on) }
     }
 
     private func stripRightClicked(_ event: NSEvent) {
@@ -338,6 +401,7 @@ final class IslandWindowController {
         restTimer?.cancel()
         pushDistance = 0
         Log.island.debug("Opening island: \(reason, privacy: .public)")
+        coordinator.noteOpening(byPush: reason == "push")
         // Resting on the countdown ring beside the pill opens its own tab, like a click on it (your pick 2026-11-26,
         // "calendar on hover": the 5-min ring opens Calendar with the event's name, not Music).
         if reason != "click", bubble(atStripX: NSEvent.mouseLocation.x - strip.frame.minX) == .right {
@@ -400,9 +464,13 @@ final class IslandWindowController {
 
     // MARK: - Stepping aside for the menu bar
 
+    /// How long the pointer stays out of the menu bar before the wings come back. 0.6 s plus a 0.25 s fade felt like
+    /// "a second" (your 1.0 list, 2026-12-14); 0.15 s still rides out a pointer dipping just under the bar.
+    static let wingsBackDelay: Duration = .milliseconds(150)
+
     /// The wings cover 36 pt of the menu bar each side of the camera: about one short menu title or 1–2 status icons.
     /// While your pointer is in the menu bar anywhere outside Brim, or another app's menu is open, they fade out
-    /// (0.15 s) and the hover strip lets clicks through; they come back 0.6 s after you leave the bar.
+    /// (0.15 s) and the hover strip lets clicks through; they come back `wingsBackDelay` after you leave the bar.
     /// Coming from below straight onto the wings is still "on Brim": it opens as always.
     private func listenForMenuBar() {
         guard menuBarMonitor == nil else { return }
@@ -448,7 +516,7 @@ final class IslandWindowController {
             if !coordinator.wingsAside, inBar { coordinator.wingsAside = true }
         } else if coordinator.wingsAside, !inBar, wingsBack == nil {
             wingsBack = Task { [weak self] in
-                try? await Task.sleep(for: .milliseconds(600))
+                try? await Task.sleep(for: Self.wingsBackDelay)
                 guard !Task.isCancelled, let self else { return }
                 self.wingsBack = nil
                 if !self.otherAppMenuOpen { self.coordinator.wingsAside = false }

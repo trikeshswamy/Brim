@@ -1,4 +1,5 @@
 import AppKit
+import ImageIO
 import Observation
 import BrimCore
 
@@ -12,6 +13,10 @@ import BrimCore
 public final class NowPlayingStore {
     public private(set) var item: NowPlaying?
     public private(set) var artwork: NSImage?
+    /// The cover's real size in pixels (`CoverFit`: a small or wide one is shown as it is, not stretched square).
+    public private(set) var artworkPixels: CGSize?
+    /// Song, podcast, video in a browser, or film (`MediaKind`): how the full-screen player shows the picture.
+    public var mediaKind: MediaKind { MediaKind.of(app: item?.sourceBundleIdentifier, pixels: artworkPixels) }
     /// Counts real cover changes: the kept pill flips its artwork when this changes (decision 12).
     public private(set) var artworkVersion = 0
     /// The waveform's colour, picked from the artwork once per song. Nil for black-and-white art.
@@ -28,6 +33,8 @@ public final class NowPlayingStore {
     public private(set) var pendingIsPlaying: Bool?
     /// Which source is on screen: macOS's Now Playing app, or Spotify/Music on its own.
     public private(set) var source: NowPlayingSource = .system
+    /// The players you can swipe between on the Music tab (`SourceRules.choices`); one or none: nothing to swipe.
+    public private(set) var choices: [NowPlayingSource] = []
     /// A command sent straight to Spotify or Music didn't go through: ⏮ ⏯ ⏭ fade, with the reason, for 5 s (then a
     /// click tries again). Separate from shuffle/repeat reads: Spotify 1.3.3 answers no reads, but its menu works.
     public private(set) var directControlFailed = false
@@ -39,6 +46,11 @@ public final class NowPlayingStore {
     @ObservationIgnored private let controls: (any PlayerControlsService)?
     /// Spotify's covers from its Web API, for when it's shown on its own (0.17.3). Nil: never asked.
     @ObservationIgnored private let coverSource: (any SpotifyCoverService)?
+    /// A sharper still for a video with a small cover (YouTube in Dia); nil leaves the small one.
+    @ObservationIgnored public var videoCovers: (any VideoCoverService)?
+    @ObservationIgnored private var sharperCovers: [TrackIdentity: Data] = [:]
+    @ObservationIgnored private var sharperAsked: Set<TrackIdentity> = []
+    @ObservationIgnored private var sharperTries: [TrackIdentity: Int] = [:]
     /// Songs whose cover Brim asked Spotify for (once each), and the ones still on their way.
     @ObservationIgnored private var coversAsked: Set<TrackIdentity> = []
     @ObservationIgnored private var coversComing: Set<TrackIdentity> = []
@@ -52,6 +64,12 @@ public final class NowPlayingStore {
     /// Another app that started playing over the music on screen, and since when (see `show`).
     @ObservationIgnored private var newcomer: (app: String, since: Date)?
     @ObservationIgnored private var newcomerCheck: Task<Void, Never>?
+    /// Waits `switchDelay` after another app starts playing, then pauses Spotify and Music (`pauseOthersAfterStart`).
+    @ObservationIgnored private var oneAtATime: Task<Void, Never>?
+    /// What one-at-a-time paused for an app's start, and when that app started: if it stops within
+    /// `accidentalStart`, the songs come back (your 1.0 list, 2026-12-14: a video played by accident left Spotify paused).
+    @ObservationIgnored private var pausedForStart: (app: String, players: [ScriptablePlayer], startedAt: Date)?
+    static let accidentalStart: TimeInterval = 5   // your pick, 2026-12-14 (was 10)
     /// The clock (tests move it).
     @ObservationIgnored var now: () -> Date = Date.init
     @ObservationIgnored private var listener: Task<Void, Never>?
@@ -61,10 +79,18 @@ public final class NowPlayingStore {
     /// The latest item from macOS's Now Playing, even while the island shows another source.
     @ObservationIgnored private var systemItem: NowPlaying?
     @ObservationIgnored private var announcements: [ScriptablePlayer: PlayerAnnouncement] = [:]
+    /// The player you swiped to, and when (`SourceRules.keepsPin`).
+    @ObservationIgnored private var pin: (source: NowPlayingSource, at: Date)?
+    /// The last player that started playing, and when: a start after your swipe ends it.
+    @ObservationIgnored private var lastStart: (source: NowPlayingSource, at: Date)?
     /// Covers seen through macOS's Now Playing (players' own announcements carry none). A few songs' worth.
     @ObservationIgnored private var covers: [TrackIdentity: Data] = [:]
     /// The cover's bytes on show (it can lag the item by up to `artworkWait` while a new song's cover comes).
     @ObservationIgnored private var shownCover: Data?
+    /// True only while your swipe (or an edge-bar click) switches players: the song and its cover change at once.
+    /// The 1 s newcomer wait and the 0.5 s cover wait are for apps changing by themselves (your recording,
+    /// 2026-12-11: with IINA and Spotify both playing, every swipe showed the new song 1.07 s late, its cover 0.5 s later).
+    @ObservationIgnored private var switchAsked = false
     @ObservationIgnored private var coverWait: Task<Void, Never>?
 
     public init(service: any NowPlayingService, island: IslandCoordinator,
@@ -111,6 +137,9 @@ public final class NowPlayingStore {
 
     public func togglePlayPause() {
         Usage.note("media.playPause")
+        // A kept video can't be played from here (macOS's route reaches the app now playing): its app comes forward.
+        if opensAppToPlay { return openSourceApp() }
+        let starting = !isPlaying
         pendingIsPlaying = !isPlaying
         pendingReset?.cancel()
         pendingReset = Task { [weak self] in
@@ -118,7 +147,63 @@ public final class NowPlayingStore {
             guard !Task.isCancelled else { return }
             self?.pendingIsPlaying = nil  // no confirmation within 1 s: show the real state again
         }
-        send(.togglePlayPause)
+        // One plays at a time (your pick, 2026-12-12): starting this one pauses the others first. A kept video
+        // can't be reached (macOS's route goes to the Now Playing app), so it plays on.
+        let others = starting ? playingChoices.subtracting([source]) : []
+        guard !others.isEmpty else { return send(.togglePlayPause) }
+        Task { [weak self] in
+            await self?.pause(others)
+            self?.send(.togglePlayPause)
+        }
+    }
+
+    /// One plays at a time for starts outside the island too (your test, 2026-12-12: YouTube resumed in Dia and
+    /// Spotify played on). Once the app has played `switchDelay` (a Dia tab that plays for under a second on its
+    /// own doesn't count), Spotify and Music playing beside it pause. The other way round, Spotify started in its
+    /// own app can't pause Dia: by then macOS's route reaches Spotify, not Dia.
+    private func pauseOthersAfterStart(of app: String?, resuming: Bool, stillPlaying: @escaping () -> Bool) {
+        guard let controls else { return }
+        oneAtATime?.cancel()
+        let wait = resuming ? .zero : switchDelay
+        let startedAt = now()
+        oneAtATime = Task { [weak self] in
+            if wait > .zero { try? await Task.sleep(for: wait) }
+            guard !Task.isCancelled, let self, stillPlaying() else { return }
+            let started = ScriptablePlayer(bundleID: app)
+            var paused: [ScriptablePlayer] = []
+            for other in self.announcements.values where other.state == .playing && other.player != started {
+                Log.nowPlaying.notice("One at a time: paused \(other.player.rawValue, privacy: .public)")
+                _ = await controls.perform(.pause, in: other.player)
+                paused.append(other.player)
+            }
+            if let app, !paused.isEmpty { self.pausedForStart = (app, paused, startedAt) }
+        }
+    }
+
+    /// The app whose start paused your song stopped (paused, or its tab closed). Within `accidentalStart` of its start
+    /// that was a slip: the song Brim paused plays again, unless you've since played or changed it yourself.
+    private func startedAppStopped(_ app: String?) {
+        guard let record = pausedForStart, record.app == app else { return }
+        pausedForStart = nil
+        guard now().timeIntervalSince(record.startedAt) <= Self.accidentalStart, let controls else { return }
+        let players = record.players.filter { announcements[$0]?.state == .paused }
+        guard !players.isEmpty else { return }
+        Task {
+            for player in players {
+                Log.nowPlaying.notice("One at a time: \(app ?? "?", privacy: .public) stopped within \(Int(Self.accidentalStart), privacy: .public) s, resumed \(player.rawValue, privacy: .public)")
+                _ = await controls.perform(.play, in: player)
+            }
+        }
+    }
+
+    private func pause(_ others: Set<NowPlayingSource>) async {
+        for other in others {
+            switch other {
+            case .system: await service.perform(.pause)
+            case .player(let player): _ = await controls?.perform(.pause, in: player)
+            case .remembered: break
+            }
+        }
     }
 
     public func nextTrack() { Usage.note("media.next"); send(.nextTrack) }
@@ -137,8 +222,13 @@ public final class NowPlayingStore {
     /// Checked 2026-09-30: Spotify came forward in 0.17 s; with its window closed, the window came back (~0.8 s).
     /// For web media it's the browser (macOS doesn't say which tab).
     public func openSourceApp() {
-        guard let bundleID = item?.sourceBundleIdentifier,
-              let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) else { return }
+        guard let bundleID = item?.sourceBundleIdentifier else { return }
+        openApp(bundleID)
+    }
+
+    /// Tests record instead of opening real apps.
+    @ObservationIgnored var openApp: (String) -> Void = { bundleID in
+        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) else { return }
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.activates = true
         NSWorkspace.shared.openApplication(at: url, configuration: configuration)
@@ -147,6 +237,7 @@ public final class NowPlayingStore {
     /// Jumps to `position` seconds. The next update confirms it (and re-syncs the lyrics).
     public func seek(to position: TimeInterval) {
         Usage.note("media.seek")
+        if opensAppToPlay { return }
         let target = max(0, position)
         if case .player(let player) = source, let controls {
             Task { [weak self] in
@@ -196,6 +287,7 @@ public final class NowPlayingStore {
     /// Commands go where the island points: through macOS's Now Playing, or straight to Spotify/Music when
     /// the island shows it on its own (through macOS they'd reach the paused app instead).
     private func send(_ command: MediaCommand) {
+        if opensAppToPlay { return }  // would reach the app now playing, not the kept video
         if case .player(let player) = source, let controls {
             Task { [weak self] in
                 let sent = await controls.perform(command, in: player)
@@ -217,6 +309,152 @@ public final class NowPlayingStore {
         }
     }
 
+    // MARK: - Players
+
+    /// Shows one of `choices` (a swipe on the Music tab, or a click on the other player's icon). Nothing you hear
+    /// changes: the buttons just go to that player now.
+    public func showPlayer(_ choice: NowPlayingSource) {
+        guard choices.contains(choice), choice != source else { return }
+        pin = (choice, now())
+        Usage.note("nowPlaying.switchPlayer")
+        switchAsked = true
+        defer { switchAsked = false }
+        reconsider()
+    }
+
+    /// One player along `choices`: +1 the next, -1 the one before. False at either end (the swipe springs back).
+    @discardableResult
+    public func switchPlayer(by step: Int) -> Bool {
+        guard let at = choices.firstIndex(of: source), choices.indices.contains(at + step) else { return false }
+        showPlayer(choices[at + step])
+        return true
+    }
+
+    /// Which of `choices` are playing now, for the edge bars beside the song (lit while that player plays).
+    public private(set) var playingChoices: Set<NowPlayingSource> = []
+
+    /// The paused video macOS let go of (IINA, a browser), kept `RememberRules.keep` (your pick, 2026-12-11).
+    private var remembered: (item: NowPlaying, at: Date)?
+    private var rememberedExpiry: Task<Void, Never>?
+
+    /// The kept video while it still plays or is fresh, and its app still runs.
+    private var keptVideo: NowPlaying? {
+        guard let remembered, keptIsAudible || RememberRules.isFresh(since: remembered.at, now: now()),
+              let app = remembered.item.sourceBundleIdentifier, appIsRunning(app) else { return nil }
+        return remembered.item
+    }
+
+    /// Apps making sound right now (the Sound page's list, from macOS's audio). It's how Brim knows a kept video
+    /// still plays, and when it stops.
+    @ObservationIgnored private var audibleApps: Set<String> = []
+
+    private var keptIsAudible: Bool {
+        remembered?.item.sourceBundleIdentifier.map(audibleApps.contains) ?? false
+    }
+
+    /// From `AppVolumesStore`: which apps make sound now.
+    public func setAudibleApps(_ apps: Set<String>) {
+        guard apps != audibleApps else { return }
+        audibleApps = apps
+        if let kept = remembered {
+            if keptIsAudible, !kept.item.isPlaying {
+                // It plays again (you pressed play in the browser while Spotify keeps Now Playing): its clock runs.
+                var item = kept.item
+                item.isPlaying = true
+                item.playbackRate = 1
+                item.timestamp = now()
+                remembered = (item, now())
+                rememberedExpiry?.cancel()
+                // You pressed play in it: one at a time, as when macOS's Now Playing app starts.
+                let app = item.sourceBundleIdentifier
+                pauseOthersAfterStart(of: app, resuming: true) { [weak self] in self?.keptIsAudible == true }
+            } else if !keptIsAudible, kept.item.isPlaying {
+                startedAppStopped(kept.item.sourceBundleIdentifier)
+                // It went quiet: frozen where it stopped, kept `RememberRules.keep` from now.
+                remembered = (RememberRules.frozen(kept.item, at: now()), now())
+                startRememberedExpiry()
+            }
+        }
+        reconsider()
+    }
+
+    /// Whether the island shows a kept video: its page offers "Open … to play" instead of the controls.
+    public var showingRemembered: Bool {
+        if case .remembered = source { return true }
+        return false
+    }
+
+    /// "Open … to play" instead of the controls: a kept video, or a Safari video whose player shows Brim no buttons
+    /// (a private window, 2026-12-16). Play/pause brings the app forward; the other commands do nothing.
+    public var opensAppToPlay: Bool {
+        showingRemembered || item?.supportsPlayPause == false
+    }
+
+    /// Tests run without real apps; Brim asks macOS.
+    @ObservationIgnored var appIsRunning: (String) -> Bool = { app in
+        !NSRunningApplication.runningApplications(withBundleIdentifier: app).isEmpty
+    }
+
+    private func noteNowPlayingChange(from previous: NowPlaying?, to next: NowPlaying?) {
+        if let next, next.sourceBundleIdentifier == remembered?.item.sourceBundleIdentifier {
+            forgetRemembered()  // it's macOS's Now Playing app again: shown as usual
+        }
+        guard RememberRules.shouldRemember(leaving: previous, for: next), let previous,
+              let app = previous.sourceBundleIdentifier else { return }
+        // Still playing and still heard: kept running. Otherwise frozen where it was let go.
+        if previous.isPlaying, audibleApps.contains(app) {
+            remembered = (previous, now())
+            rememberedExpiry?.cancel()
+            Log.nowPlaying.notice("Kept the playing video: \(app, privacy: .public)")
+            return
+        }
+        remembered = (RememberRules.frozen(previous, at: now()), now())
+        Log.nowPlaying.notice("Kept the paused video: \(app, privacy: .public)")
+        startRememberedExpiry()
+    }
+
+    private func startRememberedExpiry() {
+        rememberedExpiry?.cancel()
+        rememberedExpiry = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(RememberRules.keep))
+            guard !Task.isCancelled, let self else { return }
+            self.forgetRemembered()
+            self.reconsider()
+        }
+    }
+
+    /// The kept video's app while it's still on offer and making sound.
+    private var keptPlayingApp: String? {
+        guard keptIsAudible, let app = keptVideo?.sourceBundleIdentifier else { return nil }
+        return app
+    }
+
+    private func forgetRemembered() {
+        remembered = nil
+        rememberedExpiry?.cancel()
+        rememberedExpiry = nil
+    }
+
+    /// The player one step left (-1) or right (+1) of the one on screen, if there is one.
+    public func neighbour(_ step: Int) -> NowPlayingSource? {
+        guard let at = choices.firstIndex(of: source), choices.indices.contains(at + step) else { return nil }
+        return choices[at + step]
+    }
+
+    /// A choice's app, for its icon and name.
+    public func appBundleID(of choice: NowPlayingSource) -> String? {
+        switch choice {
+        case .system: systemItem?.sourceBundleIdentifier
+        case .player(let player): player.rawValue
+        case .remembered(let app): app
+        }
+    }
+
+    public func appIcon(of choice: NowPlayingSource) -> NSImage? { Self.appIcon(for: appBundleID(of: choice)) }
+    public func appName(of choice: NowPlayingSource) -> String? { Self.appName(for: appBundleID(of: choice)) }
+    /// The app's own colour, from its icon (nil for icons without one).
+    public func appTone(of choice: NowPlayingSource) -> NSColor? { AppTone.of(bundleID: appBundleID(of: choice)) }
+
     // MARK: - Events
 
     /// Internal so tests can feed events directly.
@@ -232,6 +470,8 @@ public final class NowPlayingStore {
                     try? await Task.sleep(for: blankHold)
                     guard !Task.isCancelled, let self else { return }
                     self.blankWait = nil
+                    if self.systemItem?.isPlaying == true { self.startedAppStopped(self.systemItem?.sourceBundleIdentifier) }
+                    self.noteNowPlayingChange(from: self.systemItem, to: nil)
                     self.systemItem = nil
                     self.reconsider()
                 } }
@@ -239,7 +479,28 @@ public final class NowPlayingStore {
             }
             blankWait?.cancel()
             blankWait = nil
+            if let was = systemItem, was.isPlaying, let next, !next.isPlaying,
+               next.sourceBundleIdentifier == was.sourceBundleIdentifier {
+                startedAppStopped(was.sourceBundleIdentifier)
+            }
+            if let next, next.isPlaying, systemItem?.isPlaying != true
+                || systemItem?.sourceBundleIdentifier != next.sourceBundleIdentifier {
+                lastStart = (.system, now())
+                // Not as Brim starts (it only learns what already plays) or after a blank: only a start you made.
+                if let was = systemItem {
+                    let app = next.sourceBundleIdentifier
+                    // The video you paused, played again (same app, same title): a resume, not a tab starting on
+                    // its own, so no waiting (your test, 2026-12-12: "it takes a second").
+                    let resuming = (was.sourceBundleIdentifier == app && was.identity == next.identity)
+                        || (remembered?.item.sourceBundleIdentifier == app && remembered?.item.identity == next.identity)
+                    pauseOthersAfterStart(of: app, resuming: resuming) { [weak self] in
+                        self?.systemItem?.isPlaying == true && self?.systemItem?.sourceBundleIdentifier == app
+                    }
+                }
+            }
+            noteNowPlayingChange(from: systemItem, to: next)
             systemItem = next
+            if let next { askForSharperCover(next) }
             if let next, let cover = next.artwork { remember(cover, for: next.identity) }
             if let next, let player = ScriptablePlayer(bundleID: next.sourceBundleIdentifier) { learn(next, of: player) }
             reconsider()
@@ -286,6 +547,9 @@ public final class NowPlayingStore {
 
     /// Internal so tests can feed announcements directly.
     func handle(_ announcement: PlayerAnnouncement) {
+        if announcement.state == .playing, announcements[announcement.player]?.state != .playing {
+            lastStart = (.player(announcement.player), now())
+        }
         announcements[announcement.player] = announcement
         reconsider()
     }
@@ -293,7 +557,31 @@ public final class NowPlayingStore {
     /// Shows the source the rules pick. Coming back to macOS's Now Playing app is immediate (you just started
     /// it); leaving it waits `switchDelay`, then asks the rules again.
     private func reconsider() {
-        let wanted = SourceRules.preferred(system: systemItem, players: Array(announcements.values), current: source)
+        let list = SourceRules.choices(system: systemItem, players: Array(announcements.values),
+                                       remembered: keptVideo)
+        if list != choices { choices = list }
+        let playing = Set(list.filter { choice in
+            switch choice {
+            case .system: systemItem?.isPlaying == true
+            case .player(let player): announcements[player]?.state == .playing
+            case .remembered: keptIsAudible
+            }
+        })
+        if playing != playingChoices { playingChoices = playing }
+        // Your swipe's pick holds (no wait: you asked for it) until it's gone or another player starts.
+        if let pin, SourceRules.keepsPin(pin.source, pinnedAt: pin.at, choices: list, lastStart: lastStart?.source,
+                                         startedAt: lastStart?.at) {
+            pendingSwitch?.cancel()
+            pendingSwitch = nil
+            if pin.source != source { directControlFailed = false }
+            source = pin.source
+            show()
+            askPositionIfMissing()
+            return
+        }
+        pin = nil
+        let wanted = SourceRules.preferred(system: systemItem, players: Array(announcements.values), current: source,
+                                               kept: keptVideo?.sourceBundleIdentifier, keptPlaying: keptPlayingApp)
         // The app already on screen, now through its own announcements (macOS's Now Playing moved to a paused tab):
         // nothing you can see changes, so nothing to wait for.
         let alreadyShown: Bool = {
@@ -311,7 +599,8 @@ public final class NowPlayingStore {
                 guard !Task.isCancelled, let self else { return }
                 self.pendingSwitch = nil
                 self.source = SourceRules.preferred(system: self.systemItem, players: Array(self.announcements.values),
-                                                    current: self.source)
+                                                    current: self.source, kept: self.keptVideo?.sourceBundleIdentifier,
+                                                    keptPlaying: self.keptPlayingApp)
                 self.show()
                 self.askPositionIfMissing()
             }
@@ -328,11 +617,13 @@ public final class NowPlayingStore {
             let announcement = announcements[player]
             if let announcement { askForCover(announcement) }
             next = announcement?.nowPlaying(artwork: announcement.flatMap { covers[$0.identity] }) ?? systemItem
+        case .remembered:
+            next = keptVideo ?? systemItem
         }
         // Another app that starts playing over music on screen replaces it only once it has played `switchDelay`:
         // a Dia tab plays for under a second on its own and macOS hands it Now Playing (15:40 on 2026-10-02, "A site
         // is playing media" took your Spotify song's place for 1.7 s). A video you start keeps playing, so it shows.
-        if let next, let item, next.isPlaying, item.isPlaying, let app = next.sourceBundleIdentifier,
+        if !switchAsked, let next, let item, next.isPlaying, item.isPlaying, let app = next.sourceBundleIdentifier,
            app != item.sourceBundleIdentifier {
             if newcomer?.app != app {
                 newcomer = (app, now())
@@ -400,6 +691,46 @@ public final class NowPlayingStore {
         }
     }
 
+    /// Quick retries (5 s apart) for a video's sharp cover before they slow to every 30 s.
+    static let quickCoverTries = 24
+
+    /// A video with a small cover (YouTube in Dia: 150 × 83): asks `videoCovers` once for YouTube's own still.
+    private func askForSharperCover(_ next: NowPlaying) {
+        guard let videoCovers, let app = next.sourceBundleIdentifier, let cover = next.artwork,
+              let pixels = Self.pixels(of: cover), max(pixels.width, pixels.height) < CoverFit.small,
+              MediaKind.of(app: app, pixels: pixels) == .webVideo,
+              sharperCovers[next.identity] == nil, !sharperAsked.contains(next.identity) else { return }
+        if sharperAsked.count >= 100 { sharperAsked.removeAll() }
+        sharperAsked.insert(next.identity)
+        let identity = next.identity, title = next.title, asked = Date()
+        Task { [weak self] in
+            guard let sharp = await videoCovers.cover(title: title, app: app) else {
+                // Not found this time (macOS still asking you about Dia, or a mini-player video Dia hasn't put in its
+                // history yet: about a minute, your test 2026-12-13): every 5 s for 2 minutes, then every 30 s up to 5.
+                let tries = self?.sharperTries[identity, default: 0] ?? 0
+                try? await Task.sleep(for: .seconds(tries < Self.quickCoverTries ? 5 : 30))
+                guard let self, self.sharperTries[identity, default: 0] < Self.quickCoverTries + 6 else { return }
+                self.sharperTries[identity, default: 0] += 1
+                self.sharperAsked.remove(identity)
+                if let item = self.systemItem, item.identity == identity { self.askForSharperCover(item) }
+                return
+            }
+            guard let self else { return }
+            Log.nowPlaying.notice("Sharper video cover in \(Int(Date().timeIntervalSince(asked) * 1000), privacy: .public) ms")
+            if self.sharperCovers.count >= 8 { self.sharperCovers.removeAll() }
+            self.sharperCovers[identity] = sharp
+            if self.item?.identity == identity { self.show() }
+        }
+    }
+
+    static func pixels(of data: Data) -> CGSize? {
+        guard let image = CGImageSourceCreateWithData(data as CFData, nil),
+              let props = CGImageSourceCopyPropertiesAtIndex(image, 0, nil) as? [CFString: Any],
+              let width = props[kCGImagePropertyPixelWidth] as? CGFloat,
+              let height = props[kCGImagePropertyPixelHeight] as? CGFloat else { return nil }
+        return CGSize(width: width, height: height)
+    }
+
     private func remember(_ cover: Data, for identity: TrackIdentity) {
         if covers.count >= 8, covers[identity] == nil { covers.removeAll() }  // a few songs is plenty
         covers[identity] = cover
@@ -408,7 +739,8 @@ public final class NowPlayingStore {
     private func apply(_ next: NowPlaying?) {
         let previous = item
         // A pause report a moment old would step the progress bar and lyrics back (your video, 2026-10-07).
-        let next = next.map { PauseRules.settled($0, after: previous, at: now()) }
+        var next = next.map { PauseRules.settled($0, after: previous, at: now()) }
+        if let identity = next?.identity, let sharp = sharperCovers[identity] { next?.artwork = sharp }
         item = next
         pendingIsPlaying = nil
         island.setMedia(Self.presence(of: next, current: island.media))
@@ -448,7 +780,7 @@ public final class NowPlayingStore {
         coverWait?.cancel()
         waitingCoverFor = nil
         guard cover != shownCover else { return }
-        if songChanged, cover == nil, shownCover != nil, let next {
+        if songChanged, cover == nil, shownCover != nil, !switchAsked, let next {
             let wait = coversComing.contains(next.identity) ? Self.fetchedArtworkWait : Self.artworkWait
             waitingCoverFor = next.identity
             coverWait = Task { [weak self] in
@@ -467,6 +799,7 @@ public final class NowPlayingStore {
         guard cover != shownCover else { return }
         shownCover = cover
         artwork = cover.flatMap { NSImage(data: $0) }
+        artworkPixels = cover.flatMap(Self.pixels(of:))
         let image = artwork?.cgImage(forProposedRect: nil, context: nil, hints: nil)
         artworkColors = image.map { ArtworkPalette.colors(of: $0, count: 4) } ?? []
         artworkTint = artworkColors.first

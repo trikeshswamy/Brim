@@ -20,6 +20,9 @@ public struct NowPlaying: Equatable, Sendable {
     public var mediaType: String?
     /// Explicit capability when a source knows it cannot seek. Nil keeps the legacy inferred behavior.
     public var supportsSeeking: Bool?
+    /// False when Brim can see the media but not its play/pause button (a Safari web player that hides its controls
+    /// from Accessibility, 2026-12-16): play/pause brings the app forward instead. Nil: the usual.
+    public var supportsPlayPause: Bool?
 
     public init(
         title: String,
@@ -34,7 +37,8 @@ public struct NowPlaying: Equatable, Sendable {
         playbackRate: Double? = nil,
         artwork: Data? = nil,
         mediaType: String? = nil,
-        supportsSeeking: Bool? = nil
+        supportsSeeking: Bool? = nil,
+        supportsPlayPause: Bool? = nil
     ) {
         self.title = title
         self.artist = artist
@@ -49,6 +53,7 @@ public struct NowPlaying: Equatable, Sendable {
         self.artwork = artwork
         self.mediaType = mediaType
         self.supportsSeeking = supportsSeeking
+        self.supportsPlayPause = supportsPlayPause
     }
 
     /// ±15 s beats previous/next for videos, the Podcasts app, and anything 15 minutes or longer (PRD F2).

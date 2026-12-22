@@ -20,7 +20,7 @@ final class HoverStripWindow: NSPanel {
         hasShadow = false
         ignoresMouseEvents = false
         acceptsMouseMovedEvents = true  // needed for "rest still" and "push up" detection
-        collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
+        collectionBehavior = Self.everyDesktop
         let view = StripView()
         view.owner = self
         contentView = view

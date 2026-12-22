@@ -18,4 +18,12 @@ public enum SafariFallbackRules {
     /// How long to wait before the next check: every second while sound plays (positions stay current), every two
     /// otherwise (the check itself is then just two cheap questions to macOS).
     public static func interval(webAudioPlaying: Bool) -> TimeInterval { webAudioPlaying ? 1 : 2 }
+
+    /// A video whose player shows Brim no buttons (2026-12-16) is known only by Safari's own sound: it plays while
+    /// Safari makes sound, shows paused for `afterSound` after that, then goes. Never heard from Safari: not shown, so
+    /// a muted video on a page while another app's web view plays sound stays out of the island.
+    public static func keepsVideoOnly(safariLastHeard: Date?, now: Date) -> Bool {
+        guard let safariLastHeard else { return false }
+        return now.timeIntervalSince(safariLastHeard) < afterSound
+    }
 }

@@ -55,7 +55,13 @@ struct FullScreenLayout: Equatable {
         sideHeight = size.height - 2 * gutter
         lyricsSize = (unit * 0.0319 * 2).rounded() / 2
         lyricsSpacing = (lyricsSize * 1.24).rounded()
-        controlSpacing = 40 + max(0, columnWidth - 403) * 30 / 135
+        controlSpacing = Self.controlSpacing(for: columnWidth)
+    }
+
+    /// Between the buttons for a row this wide: 40 at 403 pt, 77 at 568, 139 at a video's 850 (your OK on the mockup,
+    /// 2026-12-13: the video's buttons span ~45% of its row instead of a small cluster under it).
+    static func controlSpacing(for width: CGFloat) -> CGFloat {
+        40 + max(0, width - 403) * 30 / 135
     }
 
     /// For the lyrics' other texts ("Finding lyrics…", plain lyrics, "No lyrics for this song yet."): they grow with them.

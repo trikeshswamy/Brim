@@ -26,13 +26,22 @@ final class FullScreenPlayerController {
     }
 
     var isOpen: Bool { window != nil }
+    /// After it closes (Brim Dev: what the island does next).
+    var onClosed: (() -> Void)?
     /// Esc goes here first: true when it was used (the lyrics timing bar closes), so the player stays open.
     var escapeFirst: (() -> Bool)?
 
     func open() {
         guard window == nil, let screen = ScreenLocator.islandScreen() else { return }
         Usage.note("fullScreen.open")
-        let window = FullScreenWindow(contentRect: screen.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        // A non-activating panel takes the keyboard without Brim becoming the active app. Asking macOS to activate Brim
+        // can be refused (Brim runs in the background; a click on the island doesn't count as switching to it): the
+        // player then covered the screen while your keys still went to the app behind it, and Esc stopped your
+        // Claude test (your report, 2026-12-14). Like quick add's island, nothing here can be refused.
+        let window = FullScreenWindow(contentRect: screen.frame, styleMask: [.borderless, .nonactivatingPanel],
+                                      backing: .buffered, defer: false)
+        window.hidesOnDeactivate = false
+        window.becomesKeyOnlyIfNeeded = false
         window.level = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + 1)  // above the menu bar
         window.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
         window.backgroundColor = .black
@@ -50,7 +59,6 @@ final class FullScreenPlayerController {
         self.window = window
 
         coordinator.setFullScreenPlayerOpen(true)
-        NSApp.activate()
         window.makeKeyAndOrderFront(nil)
         NSAnimationContext.runAnimationGroup { context in
             context.duration = 0.3
@@ -62,6 +70,12 @@ final class FullScreenPlayerController {
         guard let window else { return }
         self.window = nil
         coordinator.setFullScreenPlayerOpen(false)
+        onClosed?()
+        // Esc or the close button: the app you're in gets the keyboard back (it never stopped being the active app; if
+        // you switched apps meanwhile, that's the one). Only if the player still had the keyboard.
+        let wasKey = window.isKeyWindow
+        if wasKey, let front = NSWorkspace.shared.frontmostApplication,
+           front.processIdentifier != ProcessInfo.processInfo.processIdentifier { front.activate() }
         NSAnimationContext.runAnimationGroup({ context in
             context.duration = 0.25
             window.animator().alphaValue = 0
@@ -73,7 +87,7 @@ final class FullScreenPlayerController {
 
 /// A borderless window that can take the keyboard: Esc closes it, the space bar plays and pauses, ⌘→ goes to the
 /// next song, ⌘← to the start of this one (again: the one before).
-final class FullScreenWindow: NSWindow {
+final class FullScreenWindow: NSPanel {
     var onEscape: (() -> Void)?
     var onSpace: (() -> Void)?
     var onNext: (() -> Void)?

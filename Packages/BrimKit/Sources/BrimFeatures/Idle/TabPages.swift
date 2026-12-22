@@ -681,8 +681,30 @@ struct NowPlayingUnavailableView: View {
     }
 }
 
+/// With nothing playing, the Sound button keeps each app's level one click away (your 1.0 list, 2026-12-14: the
+/// per-app sliders went away once nothing played). It opens the same Sound page as the player's output button.
 struct MusicEmptyView: View {
+    @Environment(AudioOutputsStore.self) private var outputs: AudioOutputsStore?
+    @State private var showingSound = false
+
     var body: some View {
+        ZStack {
+            if showingSound, let outputs, let apps = outputs.apps {
+                SoundPage(outputs: outputs, apps: apps) { showingSound = false }
+                    .padding(16)
+                    .transition(.opacity)
+            } else if showingSound, let outputs {
+                OutputList(store: outputs) { showingSound = false }
+                    .padding(16)
+                    .transition(.opacity)
+            } else {
+                empty.transition(.opacity)
+            }
+        }
+        .animation(.easeInOut(duration: 0.2), value: showingSound)
+    }
+
+    private var empty: some View {
         VStack(spacing: 4) {
             Image(systemName: "music.note")
                 .font(.system(size: 20, weight: .semibold))
@@ -692,6 +714,18 @@ struct MusicEmptyView: View {
             Text("Play something in Spotify, Music or your browser.")
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
+            if outputs != nil {
+                Button { showingSound = true } label: {
+                    Label("Sound", systemImage: "speaker.wave.2")
+                        .font(.system(size: 12, weight: .medium))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 4)
+                        .background(Capsule().fill(.white.opacity(0.14)))
+                }
+                .buttonStyle(.plain)
+                .padding(.top, 7)
+                .accessibilityLabel("Sound: each app's level and the output")
+            }
         }
     }
 }

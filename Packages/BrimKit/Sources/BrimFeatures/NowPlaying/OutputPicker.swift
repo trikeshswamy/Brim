@@ -9,6 +9,8 @@ public final class AudioOutputsStore {
     public private(set) var currentID: AudioOutput.ID?
     public var current: AudioOutput? { outputs.first { $0.id == currentID } }
 
+    /// Each app's own level, shown above the outputs on the Sound page (2026-12-11). Set once at launch.
+    @ObservationIgnored public var apps: AppVolumesStore?
     @ObservationIgnored private let service: any AudioOutputsService
 
     public init(service: any AudioOutputsService) {
@@ -58,7 +60,7 @@ struct OutputList: View {
         }
     }
 
-    private func row(_ output: AudioOutput) -> some View {
+    func row(_ output: AudioOutput) -> some View {
         let isCurrent = output.id == store.currentID
         return Button {
             store.select(output.id)

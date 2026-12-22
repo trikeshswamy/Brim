@@ -1096,3 +1096,49 @@ struct EarbudsReconnectTests {
         #expect(seen == [true, true, true])
     }
 }
+
+/// The resting pill answers the pointer at once (2026-12-11): which states grow, and the coordinator flag.
+struct PointerAnswerTests {
+    @Test func onlyThePillsThatRestThereGrow() {
+        #expect(IslandMetrics.answersPointer(.compact(.keptMusic)))
+        #expect(IslandMetrics.answersPointer(.compact(.timer)))
+        #expect(IslandMetrics.answersPointer(.compact(.keepAwake)))
+        #expect(IslandMetrics.answersPointer(.compact(.resting)))
+        #expect(!IslandMetrics.answersPointer(.compact(.timerDone)))   // waits for your click
+        #expect(!IslandMetrics.answersPointer(.expanded(.music)))
+        #expect(!IslandMetrics.answersPointer(.slim))
+        #expect(!IslandMetrics.answersPointer(.hidden))
+        #expect(IslandMetrics.pointerGrow == 2)
+    }
+
+    @Test @MainActor func thePointerFlagDoesntOpenTheIsland() {
+        let coordinator = IslandCoordinator()
+        let before = coordinator.surface
+        coordinator.pointerOnPillChanged(true)
+        #expect(coordinator.pointerOnPill)
+        #expect(coordinator.surface == before)   // only the size answers; opening is still rest, push or click
+        coordinator.pointerOnPillChanged(false)
+        #expect(!coordinator.pointerOnPill)
+    }
+}
+
+/// Opening bounces only after a push (2026-12-11): the flag, and that it clears once the island closes.
+struct OpenBounceTests {
+    @Test @MainActor func onlyAPushOpensWithABounceAndItClearsOnClose() {
+        var clock = Date()
+        let coordinator = IslandCoordinator(now: { clock })
+        #expect(!coordinator.openedByPush)
+        coordinator.noteOpening(byPush: true)
+        coordinator.hoverChanged(true)
+        #expect(coordinator.surface.isExpanded)
+        #expect(coordinator.openedByPush)
+        coordinator.hoverChanged(false)
+        // The coordinator keeps it open 0.6 s after you leave; once it closes, the next opening decides afresh.
+        clock += 2
+        coordinator.reevaluate()
+        #expect(!coordinator.surface.isExpanded)
+        #expect(!coordinator.openedByPush)
+        coordinator.noteOpening(byPush: false)
+        #expect(!coordinator.openedByPush)
+    }
+}

@@ -82,6 +82,8 @@ public final class LiveNowPlayingService: NowPlayingService {
     }
 
     public func perform(_ command: MediaCommand) async {
+        // Nothing in Safari to press, and macOS's route would reach another app (a paused Spotify would start).
+        if safariIsSelected, safariItem?.supportsPlayPause == false { return }
         if safariIsSelected {
             // Off the main thread, like `read()`: finding the button can walk thousands of Accessibility nodes in
             // another process (3–7 s on a big page), and the island and the media keys froze meanwhile (code review,
@@ -100,6 +102,7 @@ public final class LiveNowPlayingService: NowPlayingService {
     }
 
     public func seek(to position: TimeInterval) async {
+        if safariIsSelected, safariItem?.supportsPlayPause == false { return }  // as in `perform`
         if safariIsSelected {
             let duration = safariItem?.duration
             if await Task.detached(priority: .userInitiated, operation: {
@@ -209,21 +212,35 @@ public final class LiveNowPlayingService: NowPlayingService {
         safariPoll?.cancel()
         safariPoll = Task { [weak self] in
             var lastHeard: Date?
+            var safariLastHeard: Date?
             while !Task.isCancelled {
                 guard !Task.isCancelled, let self else { return }
                 // Two cheap questions first: is Safari open, and is a WebKit page playing sound? Only then look at
                 // Safari's windows (SafariFallbackRules: a full look at a large page cost 3–7 s, every second).
                 let now = Date()
-                let safariRunning = !NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.Safari").isEmpty
+                let safari = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.Safari").first
+                let safariRunning = safari != nil
                 let sound = safariRunning && WebAudioActivity.webKitIsPlaying()
                 if sound { lastHeard = now }
+                // Only asked while some web page plays sound: is it Safari's?
+                let safariSound = sound && safari.map { WebAudioActivity.safariIsPlaying(safariPID: $0.processIdentifier) } == true
+                if safariSound { safariLastHeard = now }
                 if self.systemItem?.isPlaying == true {
                     self.safariItem = nil
                 } else if SafariFallbackRules.shouldLook(safariRunning: safariRunning, webAudioPlaying: sound,
                                                          lastHeard: lastHeard, now: now) {
                     let snapshot = await Task.detached(priority: .utility) { SafariAccessibilityMedia.read() }.value
                     guard !Task.isCancelled else { return }
-                    self.safariItem = snapshot?.nowPlaying
+                    var item = snapshot?.nowPlaying
+                    // A video with no buttons to read plays while Safari makes sound (a private window, 2026-12-16).
+                    if item?.supportsPlayPause == false {
+                        if SafariFallbackRules.keepsVideoOnly(safariLastHeard: safariLastHeard, now: now) {
+                            item?.isPlaying = safariSound
+                        } else {
+                            item = nil
+                        }
+                    }
+                    self.safariItem = item
                 } else {
                     self.safariItem = nil
                 }

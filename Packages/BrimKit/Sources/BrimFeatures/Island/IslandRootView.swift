@@ -67,6 +67,7 @@ public struct IslandRootView: View {
                                       quickAddHeight: quickAdd?.isOpen == true ? quickAdd?.formHeight : nil,
                                       calendarNewLayout: settings.calendarNewLayout)
         let band = IslandMetrics.cameraBand(for: surface, appearance: appearance, geometry: geometry)
+        let grows = coordinator.pointerOnPill && IslandMetrics.answersPointer(surface)
         // Keep awake beside music in the wings: the cup takes the right wing instead of a bubble over the menu bar
         // (your pick, 2026-12-10, from your recording at 0:38).
         let cupInWing = keepAwake?.isOn == true && surface == .compact(.keptMusic)
@@ -83,13 +84,20 @@ public struct IslandRootView: View {
                 // One view for every visible state, so the shape morphs between them instead of popping:
                 // slim line ↔ pill ↔ HUD ↔ open island.
                 // Notch look on a notched display: the content sits under the camera band at the shape's top.
-                content(for: surface, appearance: appearance, geometry: geometry)
+                // One ZStack around the switch: modifiers on the switch itself attach to each case separately, so every
+                // change of state swapped the whole island (shape, tab row and all) and the old one shrank away for ~1 s,
+                // drawing the open island's tab row in its own frame: the doubled calendar and cup (your screenshots,
+                // 2026-12-12; logged: a new island on every change). Now the one island changes shape.
+                ZStack(alignment: .top) { content(for: surface, appearance: appearance, geometry: geometry) }
                     .environment(\.islandWings, IslandMetrics.isWinged(surface)
                         ? IslandMetrics.wings(appearance: appearance, geometry: geometry).map { IslandWings(notch: $0.notch, wing: $0.wing) }
                         : nil)
                     .environment(\.islandUnderNotch, band > 0)
                     .environment(\.islandWingKeepAwake, cupInWing ? keepAwake : nil)
                     .frame(width: size.width, height: size.height - band)
+                    // The pointer on the resting pill: the shape grows 2 pt around the content, which stays put.
+                    .padding(.horizontal, grows ? IslandMetrics.pointerGrow : 0)
+                    .padding(.bottom, grows ? IslandMetrics.pointerGrow : 0)
                     .overlay(alignment: .top) { hudBanner(on: surface, appearance: appearance) }
                     .overlay(alignment: .top) { glanceBanner(on: surface, appearance: appearance) }
                     .padding(.top, band)
@@ -155,7 +163,7 @@ public struct IslandRootView: View {
         // Springs for every change (your pick, 2026-12-10): opening (or a notice growing) overshoots a little and
         // settles (response 0.4, damping 0.82); closing back into the wings doesn't bounce (0.32, 1.0). Springs pick up
         // from wherever the shape is, so a change mid-way turns around smoothly. Reduce Motion: a plain fade.
-        .animation(reduceMotion ? .easeInOut(duration: 0.2) : Self.motion(to: surface), value: surface)
+        .animation(reduceMotion ? .easeInOut(duration: 0.2) : Self.motion(to: surface, pushed: coordinator.openedByPush), value: surface)
         .animation(.easeInOut(duration: 0.2), value: hud.showing)
         .animation(.easeInOut(duration: 0.2), value: coordinator.banner)
         .animation(reduceMotion ? .easeInOut(duration: 0.2) : .spring(duration: 0.4, bounce: 0.2), value: tips?.current)
@@ -168,7 +176,8 @@ public struct IslandRootView: View {
                     let surface = coordinator.surface
                     let page: ExpandedPage = if case .expanded(let page) = surface { page } else { .music }
                     return TipsStore.Showing(page: page, hasSong: nowPlaying.item != nil,
-                                             lyricsShowing: showsLyricsTiming(on: surface))
+                                             lyricsShowing: showsLyricsTiming(on: surface),
+                                             players: nowPlaying.choices.count)
                 }
             } else {
                 tips.islandClosed()
@@ -193,45 +202,45 @@ public struct IslandRootView: View {
                          showsLine: coordinator.slimCarriesMusic,
                          marks: IslandSides.slimMarks(timer: timer, calendar: calendar, keepAwake: keepAwake?.isOn ?? false),
                          timer: timer, calendar: calendar, geometry: geometry)
-                .transition(contentTransition)
+                .transition(pillTransition)
         case .compact(.nowPlaying):
-            CompactMediaView(store: nowPlaying).transition(contentTransition)
+            CompactMediaView(store: nowPlaying).transition(pillTransition)
         case .compact(.battery):
             if let battery {
-                BatteryNoticeView(store: battery).transition(contentTransition)
+                BatteryNoticeView(store: battery).transition(pillTransition)
             }
         case .compact(.calendar):
             if let calendar {
-                CalendarReminderView(store: calendar).transition(contentTransition)
+                CalendarReminderView(store: calendar).transition(pillTransition)
             }
         case .compact(.timer):
-            if let timer { TimerPillView(timer: timer).transition(contentTransition) }
+            if let timer { TimerPillView(timer: timer).transition(pillTransition) }
         case .compact(.keepAwake):
-            KeepAwakePillView(store: keepAwake).transition(contentTransition)
+            KeepAwakePillView(store: keepAwake).transition(pillTransition)
         case .compact(.resting):
-            RestingBrimView(awake: coordinator.spotlit, appearance: appearance).transition(contentTransition)
+            RestingBrimView(awake: coordinator.spotlit, appearance: appearance).transition(pillTransition)
         case .compact(.timerNotice):
-            if let timer { TimerNoticeView(timer: timer).transition(contentTransition) }
+            if let timer { TimerNoticeView(timer: timer).transition(pillTransition) }
         case .compact(.timerDone):
-            if let timer { TimerDoneView(timer: timer).transition(contentTransition) }
+            if let timer { TimerDoneView(timer: timer).transition(pillTransition) }
         case .compact(.claude):
-            if let claude { ClaudeNoticeView(store: claude).transition(contentTransition) }
+            if let claude { ClaudeNoticeView(store: claude).transition(pillTransition) }
         case .compact(.headphones):
             if let headphones {
                 HeadphonesNoticeView(store: headphones).transition(shrinkAwayTransition)
             }
         case .compact(.keptMusic):
-            KeptMusicView(store: nowPlaying, appearance: appearance).transition(contentTransition)
+            KeptMusicView(store: nowPlaying, appearance: appearance).transition(pillTransition)
         case .compact(.hud(.volume)):
             if let level = hud.appVolume {
                 LevelHUDView(appVolume: level, app: hud.appVolumeName, style: settings.hudStyle, appearance: appearance)
-                    .transition(contentTransition)
+                    .transition(pillTransition)
             } else if let volume = hud.volume {
-                LevelHUDView(volume: volume, style: settings.hudStyle, appearance: appearance).transition(contentTransition)
+                LevelHUDView(volume: volume, style: settings.hudStyle, appearance: appearance).transition(pillTransition)
             }
         case .compact(.hud(.brightness)):
             if let brightness = hud.brightness {
-                LevelHUDView(brightness: brightness, style: settings.hudStyle, appearance: appearance).transition(contentTransition)
+                LevelHUDView(brightness: brightness, style: settings.hudStyle, appearance: appearance).transition(pillTransition)
             }
         case .expanded(let page):
             // One open island with tabs: the tab row stays put while the page under it changes.
@@ -311,10 +320,13 @@ public struct IslandRootView: View {
         }
     }
 
-    /// Growing (open island, a notice, the HUD) springs with a small overshoot; shrinking back to rest doesn't.
-    static func motion(to surface: IslandSurface) -> Animation {
+    /// Opening the island overshoots a little only when a push opened it; a rest, click or shortcut settles without a
+    /// wobble (2026-12-11). Notices and the HUD still spring with a small overshoot; shrinking back to rest doesn't.
+    static func motion(to surface: IslandSurface, pushed: Bool = false) -> Animation {
         switch surface {
-        case .expanded, .compact(.hud), .compact(.calendar), .compact(.timerNotice), .compact(.timerDone),
+        case .expanded:
+            .spring(response: 0.4, dampingFraction: pushed ? 0.82 : 1.0)
+        case .compact(.hud), .compact(.calendar), .compact(.timerNotice), .compact(.timerDone),
              .compact(.claude), .compact(.headphones), .compact(.battery), .compact(.nowPlaying):
             .spring(response: 0.4, dampingFraction: 0.82)
         case .hidden, .slim, .compact(.keptMusic), .compact(.timer), .compact(.keepAwake), .compact(.resting):
@@ -338,6 +350,17 @@ public struct IslandRootView: View {
                 .animation(.easeOut(duration: 0.22).delay(0.08)),
             removal: AnyTransition.opacity.combined(with: .scale(scale: 0.85, anchor: .center))
                 .animation(.easeIn(duration: 0.2)))
+    }
+
+    /// The closed shapes (line, pill, wings, notices, HUD): they arrive like `contentTransition`, but leave at once.
+    /// A fade-out drew the old pill inside the opening island's bigger frame, so its cover and bars slid down
+    /// through it, and when the fade got interrupted they stayed over the tab row (your recordings, 2026-12-12).
+    private var pillTransition: AnyTransition {
+        guard !reduceMotion else { return .asymmetric(insertion: .opacity, removal: .identity) }
+        return .asymmetric(
+            insertion: AnyTransition.opacity.combined(with: .scale(scale: 0.96, anchor: .center))
+                .animation(.easeOut(duration: 0.18).delay(0.12)),
+            removal: .identity)
     }
 
     private var contentTransition: AnyTransition {

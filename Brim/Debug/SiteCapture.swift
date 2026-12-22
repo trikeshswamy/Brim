@@ -74,8 +74,16 @@ enum SiteCapture {
         case open, lyrics, meeting, timer, volume, asleep, player, welcome
         /// Your site plan (2026-11-14): click the coffee; two-finger click the pill for a timer; click the app's icon.
         case awake, menu, app
+        /// The launch video (2026-11-18): music kept as the slim line, with its Live Activity marks; point, it opens.
+        case slim
+        /// Two players, one island (0.41, 2026-12-12): two fingers sideways on the song, a lecture in Dia then Spotify;
+        /// and the Sound page, Dia turned down while Spotify stays loud.
+        case swipe, sound
+        /// Quick add in your words (2026-12-12): Brim guesses Event or Reminder and says why.
+        case quickAdd
         /// Recorded in each look.
-        static let perLook: [Scene] = [.open, .lyrics, .meeting, .timer, .volume, .asleep, .player, .awake, .menu, .app]
+        static let perLook: [Scene] = [.open, .lyrics, .meeting, .timer, .volume, .asleep, .player, .awake, .menu, .app, .slim,
+                                       .swipe, .sound, .quickAdd]
         /// The same in every look (the welcome switches looks itself).
         static let once: [Scene] = [.welcome]
 
@@ -93,6 +101,10 @@ enum SiteCapture {
             case .awake: 10
             case .menu: 10
             case .app: 8
+            case .slim: 8
+            case .swipe: 10.5
+            case .sound: 12
+            case .quickAdd: 13
             }
         }
 
@@ -122,7 +134,26 @@ enum SiteCapture {
         settings.tipsEnabled = false
         let island = IslandCoordinator()
         let songs = ScriptedSongs(book)
-        let nowPlaying = NowPlayingStore(service: songs, island: island)
+        // The two-player scenes: Spotify announces its song (made up, its cover drawn here), as the real app does.
+        let players = ScriptedPlayers()
+        let nowPlaying = NowPlayingStore(service: songs, island: island, players: players, controls: StillControls(),
+                                         coverSource: DrawnCover(data: book.main[1].cover))
+        // The Sound page: two apps playing and two outputs, all made up; nothing is asked of CoreAudio.
+        let twoPlayers = scene == .swipe || scene == .sound
+        let outputs = AudioOutputsStore(service: MadeUpOutputs())
+        let apps = AppVolumesStore(service: MadeUpAppAudio(), players: StillControls(), defaults: defaults,
+                                   own: Bundle.main.bundleIdentifier ?? "")
+        outputs.apps = apps
+        let script = MediaScript()
+        // Quick add: what it saves goes nowhere (no Calendar or Reminders item is made).
+        settings.quickAdd = true
+        let quickAdd = QuickAddStore(service: NowhereQuickAdd(), defaults: defaults)
+        // The Notch look as it is on a notched MacBook (your report, 2026-12-12: the recordings didn't show the notch):
+        // your MacBook Air's numbers, so the tabs part around the camera and the island hangs from the screen's edge.
+        let geometry = look == .black
+            ? IslandDisplayGeometryStore(IslandDisplayGeometry(screenSize: CGSize(width: 1470, height: 956), notchWidth: 179,
+                                                               topSafeInset: 32, backingScale: 2, menuBarHeight: 34))
+            : IslandDisplayGeometryStore(IslandDisplayGeometry(screenSize: CGSize(width: 1440, height: 900)))
         let lyrics = LyricsStore(service: MadeUpLyrics(), nowPlaying: nowPlaying)
         let modes = PlayerModesStore(service: StillControls(), nowPlaying: nowPlaying)
         let volume = ScriptedVolume()
@@ -138,7 +169,7 @@ enum SiteCapture {
         let camera = Camera()
         let player = PlayerStage()
         keep = [settings, island, songs, nowPlaying, lyrics, modes, volume, hud, timer, calendar, queue, keepAwake, menu, desk,
-                cursor, camera, player]
+                cursor, camera, player, players, outputs, apps, script, quickAdd, geometry]
         island.setKeepPillVisible(true)
         island.setIdleStyle(.asleep)
         // The coffee in every recording (your ask, 2026-11-14): keep-awake on, so it shows beside the pill and lit in the
@@ -151,16 +182,42 @@ enum SiteCapture {
         timer.start()
 
         let stage = scene.stage
+        if twoPlayers {
+            outputs.start()
+            apps.start()
+        }
         let root = IslandRootView(coordinator: island, nowPlaying: nowPlaying, hud: hud, lyrics: lyrics, modes: modes,
                                   settings: settings, actions: IslandActions(openSettings: {}, quit: {}),
-                                  calendar: calendar, timer: timer, keepAwake: keepAwake)
+                                  outputs: twoPlayers ? outputs : nil,
+                                  calendar: calendar, timer: timer, keepAwake: keepAwake, quickAdd: quickAdd,
+                                  geometry: geometry)
         var steps: [(Double, () -> Void)] = []
         var content = AnyView(root.frame(width: IslandMetrics.panelSize.width, height: IslandMetrics.panelSize.height,
-                                         alignment: .top))
+                                         alignment: .top)
+                                .environment(\.mediaScript, script))
+        /// Two fingers sideways on the trackpad: the song follows them (`MediaScript`, the real swipe's code), and two
+        /// dots under the pointer show the fingers (the pointer itself doesn't move in a swipe).
+        func swipe(_ dx: Double, over seconds: Double) {
+            cursor.swipe(by: dx, over: seconds)
+            Task { @MainActor in
+                let began = Date()
+                while true {
+                    let t = min(1, Date().timeIntervalSince(began) / seconds)
+                    let eased = 1 - (1 - t) * (1 - t)
+                    if t >= 1 { break }
+                    script.drag(dx * eased)
+                    try? await Task.sleep(for: .milliseconds(16))
+                }
+                script.release(dx, speed: abs(dx) / seconds)
+            }
+        }
         let playing = { (index: Int, elapsed: Double) in songs.play(index, elapsed: elapsed) }
         // Where things are on the stage (560 pt wide, the island centred at 280): the floating looks sit 6 pt lower.
         let dy: CGFloat = look == .black ? 0 : 6
         func at(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: x, y: y + dy) }
+        /// A button that sits elsewhere under a real notch (the tabs part around the camera, the content moves up):
+        /// measured from the notch recordings, 2026-12-12.
+        func spot(notch: CGPoint, other: CGPoint) -> CGPoint { look == .black ? notch : at(other.x, other.y) }
         // The camera always keeps the top edge in the picture (y 0): that's where Brim hangs from.
         let islandMiddle = CGPoint(x: 280, y: 0)
         let glance = CGPoint(x: 280, y: 0)
@@ -172,7 +229,7 @@ enum SiteCapture {
             cursor.place(away)
             steps = [(0.8, { cursor.glide(to: at(292, 14), over: 0.9) }),
                      (1.7, { island.hoverChanged(true); camera.zoom(1.32, at: islandMiddle, over: 0.9) }),
-                     (2.9, { cursor.glide(to: at(339, 159), over: 0.6) }),         // the next button
+                     (2.9, { cursor.glide(to: spot(notch: CGPoint(x: 339, y: 148), other: CGPoint(x: 339, y: 159)), over: 0.6) }),  // next
                      (3.7, { cursor.click(); playing(1, 0) }),
                      (5.1, { cursor.click(); playing(2, 0) }),
                      (6.3, { cursor.glide(to: away, over: 0.9) }),
@@ -184,7 +241,7 @@ enum SiteCapture {
             cursor.place(away)
             steps = [(0.3, { island.hoverChanged(true) }),
                      (0.6, { camera.zoom(1.32, at: islandMiddle, over: 0.9) }),
-                     (1.3, { cursor.glide(to: at(405, 78), over: 0.8) }),          // the quote button
+                     (1.3, { cursor.glide(to: spot(notch: CGPoint(x: 390, y: 69), other: CGPoint(x: 405, y: 78)), over: 0.8) }),  // quote
                      (2.2, { cursor.click(); settings.lyricsModeOn = true }),
                      (3.0, { cursor.glide(to: CGPoint(x: 486, y: 210), over: 1.0) }),
                      (8.6, { camera.zoom(1, at: islandMiddle, over: 0.9) })]
@@ -195,7 +252,7 @@ enum SiteCapture {
             cursor.place(away)
             steps = [(0.2, { calendar.preview() }),                               // its reminder shows 3 s later
                      (3.5, { camera.zoom(1.36, at: glance, over: 0.8) }),
-                     (4.0, { cursor.glide(to: at(414, 16), over: 0.8) }),          // Join
+                     (4.0, { cursor.glide(to: spot(notch: CGPoint(x: 423, y: 56), other: CGPoint(x: 414, y: 16)), over: 0.8) }),  // Join
                      (5.0, { cursor.click() }),
                      (5.3, { island.dismiss(.calendar) }),
                      (5.7, { cursor.glide(to: away, over: 0.9); camera.zoom(1, at: glance, over: 0.9) })]
@@ -204,7 +261,7 @@ enum SiteCapture {
             cursor.place(away)
             steps = [(0.8, { timer.start(length: 4) }),                           // the ring; Time's up at 4.8 s
                      (5.1, { camera.zoom(1.36, at: glance, over: 0.8) }),
-                     (5.6, { cursor.glide(to: at(412, 16), over: 0.8) }),          // Stop
+                     (5.6, { cursor.glide(to: spot(notch: CGPoint(x: 420, y: 56), other: CGPoint(x: 412, y: 16)), over: 0.8) }),  // Stop
                      (6.6, { cursor.click() }),
                      (6.9, { timer.stopAlarm(); island.dismiss(.timerDone); timer.cancelAll() }),
                      (7.3, { cursor.glide(to: away, over: 0.9); camera.zoom(1, at: glance, over: 0.9) })]
@@ -219,15 +276,90 @@ enum SiteCapture {
             cursor.place(away)
             steps = [(1.1, { cursor.glide(to: at(280, 18), over: 0.9) }),          // Brim, asleep
                      (2.1, { island.open(page: .timers); camera.zoom(1.32, at: islandMiddle, over: 0.9) }),
-                     (3.4, { cursor.glide(to: at(139, 139), over: 0.7) }),         // Start
+                     (3.4, { cursor.glide(to: spot(notch: CGPoint(x: 159, y: 133), other: CGPoint(x: 139, y: 139)), over: 0.7) }),  // Start
                      (4.3, { cursor.click(); timer.start(minutes: 25) }),
                      (5.4, { cursor.glide(to: away, over: 0.9) }),
                      (6.0, { island.hoverChanged(false); camera.zoom(1, at: islandMiddle, over: 0.9) })]
+        case .slim:
+            // Kept music as the slim line: the coffee's dot on the left, a 40 s timer's bar draining on the right.
+            island.setKeptStyle(.slimLine)
+            playing(0, 42)
+            timer.start(length: 40)
+            cursor.place(away)
+            steps = [(0.0, { camera.zoom(1.7, at: glance, over: 0.1) }),
+                     (2.6, { cursor.glide(to: at(280, 4), over: 0.8) }),
+                     (3.4, { island.hoverChanged(true); camera.zoom(1.32, at: islandMiddle, over: 0.8) }),
+                     (5.4, { cursor.glide(to: away, over: 0.9); island.hoverChanged(false) }),
+                     (5.6, { camera.zoom(1.7, at: glance, over: 0.9) })]
+        case .swipe:
+            // A lecture playing in Dia, Spotify playing too (its green bar at the island's right edge). Two fingers left:
+            // Spotify's song. Two fingers right: the lecture again. Nothing you hear changes.
+            songs.playLecture(elapsed: 1342)
+            players.announce(book.main[1], state: .playing, at: 64)
+            cursor.place(away)
+            let song = at(262, 76)
+            steps = [(0.5, { cursor.glide(to: song, over: 0.9) }),
+                     (1.3, { island.hoverChanged(true); camera.zoom(1.32, at: islandMiddle, over: 0.9) }),
+                     (3.0, { swipe(-90, over: 0.32) }),
+                     (6.0, { swipe(90, over: 0.32) }),
+                     (8.2, { cursor.glide(to: away, over: 0.9) }),
+                     (8.7, { island.hoverChanged(false); camera.zoom(1, at: islandMiddle, over: 0.9) })]
+        case .sound:
+            // The output button: the Sound page. Dia's bar dragged from 100% down to 30%; Spotify stays where it was.
+            songs.playLecture(elapsed: 1342)
+            players.announce(book.main[1], state: .playing, at: 64)
+            settings.sideButtons = .favoriteOutput                                 // the output button beside the controls
+            cursor.place(away)
+            let outputButton = spot(notch: CGPoint(x: 396, y: 150), other: SoundSpots.outputButton)
+            let barY = look == .black ? 104 : SoundSpots.diaBarEnd.y + dy
+            let diaFrom = CGPoint(x: SoundSpots.diaBarEnd.x, y: barY)
+            let diaTo = CGPoint(x: SoundSpots.diaBarStart.x + (SoundSpots.diaBarEnd.x - SoundSpots.diaBarStart.x) * 0.3, y: barY)
+            let dia = "company.thebrowser.dia"
+            steps = [(0.5, { cursor.glide(to: outputButton, over: 1.0) }),
+                     (0.9, { island.hoverChanged(true); camera.zoom(1.28, at: islandMiddle, over: 0.9) }),
+                     (2.0, { cursor.click(); script.soundOpen = true }),
+                     (3.2, { cursor.glide(to: diaFrom, over: 0.9) })]
+            // The drag: the pointer and Dia's bar move together, 100% → 30% over 1.4 s.
+            steps += (0...28).map { i in
+                let t = Double(i) / 28
+                return (4.5 + t * 1.4, {
+                    if i == 0 { cursor.press() }
+                    cursor.place(CGPoint(x: diaFrom.x + (diaTo.x - diaFrom.x) * t, y: diaFrom.y))
+                    apps.setLevel(1 - 0.7 * t, for: dia)
+                    if i == 28 { cursor.lift() }
+                })
+            }
+            steps += [(7.6, { cursor.glide(to: spot(notch: CGPoint(x: 417, y: 57), other: SoundSpots.done), over: 0.9) }),
+                      (8.8, { cursor.click(); script.soundOpen = false }),
+                      (9.6, { cursor.glide(to: away, over: 0.9) }),
+                      (10.1, { island.hoverChanged(false); camera.zoom(1, at: islandMiddle, over: 0.9) })]
+        case .quickAdd:
+            // The Calendar tab's +: two things in plain words. Brim reads each, says Event or Reminder and why, adds it.
+            playing(0, 42)
+            await calendar.setEnabled(true)
+            calendar.start()
+            cursor.place(away)
+            func type(_ words: String, from start: Double) -> [(Double, () -> Void)] {
+                words.indices.map { index in
+                    let typed = String(words[...index])
+                    return (start + Double(words.distance(from: words.startIndex, to: index)) * 0.065, { quickAdd.text = typed })
+                }
+            }
+            let plus = at(QuickAddSpots.plus.x, QuickAddSpots.plus.y)
+            steps = [(0.4, { island.open(page: .calendar); camera.zoom(1.3, at: islandMiddle, over: 0.9) }),
+                     (0.6, { cursor.glide(to: plus, over: 0.9) }),
+                     (1.7, { cursor.click(); quickAdd.open() }),
+                     (2.1, { cursor.glide(to: away, over: 0.8) })]
+            steps += type("lunch with Sam tomorrow 1pm", from: 2.4)
+            steps += [(5.4, { Task { await quickAdd.submit() } })]
+            steps += type("call mom 6pm", from: 6.9)
+            steps += [(8.8, { Task { await quickAdd.submit() } }),
+                      (11.0, { quickAdd.close(); island.hoverChanged(false); camera.zoom(1, at: islandMiddle, over: 0.9) })]
         case .awake:
             // Click the coffee in the tab row: its lengths; 1 hour; the coffee beside the pill, its ring draining.
             playing(1, 60)
             cursor.place(away)
-            let coffee = at(337, 19)
+            let coffee = spot(notch: CGPoint(x: 425, y: 16), other: CGPoint(x: 337, y: 19))
             let menuAt = at(296, 32)                                               // fits inside the zoomed picture
             steps = [(0.3, { island.hoverChanged(true) }),
                      (0.6, { camera.zoom(1.24, at: islandMiddle, over: 0.9) }),
@@ -264,7 +396,7 @@ enum SiteCapture {
             .frame(width: stage.width, height: stage.height, alignment: .top))
             steps = [(0.3, { island.hoverChanged(true) }),
                      (0.6, { camera.zoom(1.32, at: islandMiddle, over: 0.9) }),
-                     (1.3, { cursor.glide(to: at(441, 78), over: 0.8) }),          // the app's icon
+                     (1.3, { cursor.glide(to: spot(notch: CGPoint(x: 423, y: 67), other: CGPoint(x: 441, y: 78)), over: 0.8) }),  // app icon
                      (2.3, { cursor.click(); desk.playerInFront = true }),
                      (2.9, { cursor.glide(to: away, over: 0.9); camera.zoom(1, at: islandMiddle, over: 0.9) }),
                      (3.5, { island.hoverChanged(false) })]
@@ -333,6 +465,7 @@ enum SiteCapture {
         // bar, timeline texts, some button labels) from this window (found 2026-11-11). The window clips anyway.
         window.contentView = NSHostingView(rootView: ZStack(alignment: .top) {
             Wallpaper()
+            if look == .black { MenuBarStrip() }
             content
             DrawnMenuLayer(menu: menu, pointer: { cursor.position })
             CursorView(model: cursor)
@@ -411,6 +544,24 @@ private final class CursorModel {
     /// Two fingers: the ring is drawn doubled, so a secondary click reads differently from a click.
     private(set) var twoFingers = false
 
+    /// Where two fingers are, relative to the pointer, during a swipe; nil when they're off the trackpad.
+    private(set) var fingers: CGFloat?
+    private(set) var fingersDown = false
+
+    func swipe(by dx: CGFloat, over seconds: Double) {
+        fingers = 0
+        fingersDown = true
+        Task { @MainActor [weak self] in
+            withAnimation(.easeOut(duration: seconds)) { self?.fingers = dx * 0.6 }
+            try? await Task.sleep(for: .seconds(seconds + 0.05))
+            withAnimation(.easeOut(duration: 0.25)) { self?.fingersDown = false }
+        }
+    }
+
+    /// A press held down (a drag), then lifted.
+    func press() { pressed = true; clicks += 1; twoFingers = false }
+    func lift() { pressed = false }
+
     func twoFingerClick() {
         twoFingers = true
         tap()
@@ -440,6 +591,16 @@ private struct CursorView: View {
             if model.visible {
                 ClickRing(double: model.twoFingers).id(model.clicks).opacity(model.clicks == 0 ? 0 : 1)
                     .offset(x: model.position.x - 22, y: model.position.y - 22)
+                if let fingers = model.fingers {
+                    HStack(spacing: 7) {
+                        ForEach(0..<2, id: \.self) { _ in
+                            Circle().fill(.white.opacity(0.85)).frame(width: 11, height: 11)
+                                .shadow(color: .black.opacity(0.35), radius: 2, y: 1)
+                        }
+                    }
+                    .opacity(model.fingersDown ? 1 : 0)
+                    .offset(x: model.position.x - 14 + fingers, y: model.position.y + 26)
+                }
                 Image(nsImage: NSCursor.arrow.image)
                     .scaleEffect((model.pressed ? 0.86 : 1) * model.size, anchor: .topLeading)
                     .shadow(color: .black.opacity(0.35), radius: 3, y: 2)
@@ -639,6 +800,31 @@ private final class ScriptedSongs: NowPlayingService {
     /// The made-up song for the scenes that show lyrics: its title and its (made-up) words belong together.
     func playLyricSong(elapsed: Double) { send(book.lyricSong, elapsed: elapsed) }
 
+    /// A made-up lecture playing in Dia (the two-player scenes), its picture a drawn chalkboard.
+    func playLecture(elapsed: Double) {
+        var item = NowPlaying(title: "Week 6: Sorting", artist: "Computer Science 101", album: nil,
+                              bundleIdentifier: "company.thebrowser.dia", isPlaying: true, duration: 3120,
+                              elapsed: elapsed, timestamp: .now, playbackRate: 1)
+        item.artwork = Self.drawnChalkboard()
+        continuation.yield(.item(item))
+    }
+
+    static func drawnChalkboard() -> Data? {
+        let image = NSImage(size: NSSize(width: 600, height: 600), flipped: false) { rect in
+            NSColor(srgbRed: 0.12, green: 0.24, blue: 0.2, alpha: 1).setFill()
+            rect.fill()
+            NSColor(srgbRed: 0.93, green: 0.92, blue: 0.86, alpha: 0.85).setFill()
+            for (index, height) in [90.0, 170, 60, 240, 130, 200].enumerated() {   // bars, being sorted
+                NSBezierPath(roundedRect: NSRect(x: 95 + Double(index) * 72, y: 150, width: 46, height: height),
+                             xRadius: 6, yRadius: 6).fill()
+            }
+            NSBezierPath(rect: NSRect(x: 80, y: 120, width: 440, height: 8)).fill()
+            return true
+        }
+        guard let tiff = image.tiffRepresentation, let bitmap = NSBitmapImageRep(data: tiff) else { return nil }
+        return bitmap.representation(using: .jpeg, properties: [.compressionFactor: 0.85])
+    }
+
     private func send(_ song: Song, elapsed: Double) {
         var item = NowPlaying(title: song.title, artist: song.artist, album: song.album,
                               bundleIdentifier: "com.apple.Music", isPlaying: true, duration: song.length,
@@ -741,6 +927,105 @@ private actor StillControls: PlayerControlsService {
     func perform(_ command: MediaCommand, in player: ScriptablePlayer) async -> Bool { true }
     func seek(to position: TimeInterval, in player: ScriptablePlayer) async -> Bool { true }
     func position(of player: ScriptablePlayer) async -> (seconds: Double, roundTrip: TimeInterval)? { nil }
+    /// Spotify's own volume on the Sound page: 80, and it stays there.
+    func appVolume(in player: ScriptablePlayer) async -> Int? { 80 }
+    func setAppVolume(_ level: Int, in player: ScriptablePlayer) async -> Bool { true }
+}
+
+/// Spotify, as its app announces itself: a made-up song (its cover drawn here). Nothing is asked of Spotify.
+private final class ScriptedPlayers: PlayerAnnouncementsService {
+    let announcements: AsyncStream<PlayerAnnouncement>
+    private let continuation: AsyncStream<PlayerAnnouncement>.Continuation
+
+    init() { (announcements, continuation) = AsyncStream.makeStream(of: PlayerAnnouncement.self) }
+    func start() {}
+    func announce(_ song: Song, state: PlayerAnnouncement.State, at position: Double) {
+        continuation.yield(PlayerAnnouncement(player: .spotify, state: state, title: song.title, artist: song.artist,
+                                              album: song.album, duration: song.length, position: position,
+                                              trackID: "spotify:track:site-capture", date: .now))
+    }
+}
+
+/// Spotify's cover for the announced song: the drawn one, never fetched.
+private struct DrawnCover: SpotifyCoverService {
+    let data: Data?
+    func cover(forTrack uri: String) async -> Data? { data }
+}
+
+/// Two outputs that are nobody's: the Mac's speakers, and AirPods (the one playing).
+private final class MadeUpOutputs: AudioOutputsService {
+    var onChange: (() -> Void)?
+    func outputs() -> [AudioOutput] {
+        [AudioOutput(id: 1, name: "MacBook Pro Speakers", kind: .builtInSpeakers), AudioOutput(id: 2, name: "AirPods Pro", kind: .airPods)]
+    }
+    func currentOutput() -> AudioOutput.ID? { 2 }
+    func select(_ id: AudioOutput.ID) -> Bool { true }
+    func start() {}
+}
+
+/// Dia and Spotify playing; turning one down is only drawn (no CoreAudio tap is made).
+@MainActor
+private final class MadeUpAppAudio: AppAudioService {
+    var onChange: (() -> Void)?
+    func start() {}
+    func apps() -> [AudioApp] {
+        [AudioApp(bundleID: "company.thebrowser.dia", processes: [], isPlaying: true),
+         AudioApp(bundleID: "com.spotify.client", processes: [], isPlaying: true)]
+    }
+    func access() -> AppAudioAccess { .allowed }
+    func requestAccess() async -> Bool { true }
+    func setGain(_ gain: Float, for app: AudioApp) -> AppGainResult { .done }
+}
+
+/// Quick add's saves: each gets an identifier and goes nowhere. Its lists are made up.
+private final class NowhereQuickAdd: QuickAddService {
+    func add(_ draft: QuickAddDraft) async throws -> String { UUID().uuidString }
+    func remove(identifier: String) async {}
+    func destinations(for kind: QuickAddKind) -> [String] { kind == .event ? ["Home", "Work"] : ["Reminders"] }
+    func allowDestinations(for kind: QuickAddKind) async -> Bool { true }
+    func defaultDestination(for kind: QuickAddKind) -> String? { kind == .event ? "Home" : "Reminders" }
+    func needsAccess(for kind: QuickAddKind) -> Bool { false }
+    func open(identifier: String, kind: QuickAddKind) {}
+}
+
+/// Where the quick add scene's pointer goes, in stage points (the Calendar tab's +).
+private enum QuickAddSpots {
+    static let plus = CGPoint(x: 393, y: 54)
+}
+
+/// A Mac's menu bar behind the Notch look, with the camera housing in its middle: menus on the left, a few icons on
+/// the right, nobody's. The island hangs from the same edge, over the housing, as it does on your MacBook.
+private struct MenuBarStrip: View {
+    var body: some View {
+        ZStack(alignment: .top) {
+            Rectangle().fill(.black.opacity(0.22)).frame(height: 34)
+            HStack(spacing: 0) {
+                // Only at the stage's far edges, outside what the camera shows when it zooms in, so nothing is cut.
+                Text("Notes").fontWeight(.bold).padding(.leading, 12)
+                Spacer()
+                HStack(spacing: 12) {
+                    Image(systemName: "wifi")
+                    Image(systemName: "battery.75percent")
+                }
+                .padding(.trailing, 12)
+            }
+            .font(.system(size: 13, weight: .medium))
+            .foregroundStyle(.white.opacity(0.9))
+            .frame(height: 34)
+            UnevenRoundedRectangle(bottomLeadingRadius: 9, bottomTrailingRadius: 9).fill(.black)
+                .frame(width: 179, height: 32)
+        }
+        .frame(maxHeight: .infinity, alignment: .top)
+        .allowsHitTesting(false)
+    }
+}
+
+/// Where the Sound scene's pointer goes, in stage points (the black look; the floating looks add 6 pt).
+private enum SoundSpots {
+    static let outputButton = CGPoint(x: 396, y: 159)
+    static let diaBarStart = CGPoint(x: 160, y: 100)
+    static let diaBarEnd = CGPoint(x: 427, y: 100)
+    static let done = CGPoint(x: 417, y: 53)
 }
 
 /// A volume that only exists in the picture: your Mac's volume is never read or changed.

@@ -48,8 +48,9 @@ public struct FullScreenPlayerView: View {
             let layout = FullScreenLayout(size: proxy.size)
             let hasSide = showsQueue || showsLyricsColumn
             ZStack(alignment: .topLeading) {
-                FullScreenBackground(colors: nowPlaying.artworkColors)
-                NowPlayingColumn(store: nowPlaying, modes: modes, layout: layout, settings: settings)
+                FullScreenBackground(colors: nowPlaying.artworkColors, artwork: nowPlaying.artwork,
+                                     playing: nowPlaying.isPlaying)
+                NowPlayingColumn(store: nowPlaying, modes: modes, layout: layout, settings: settings, alone: !hasSide)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .offset(x: hasSide ? layout.columnCenterX - proxy.size.width / 2 : 0)
                     .animation(.spring(duration: 0.5, bounce: 0.1), value: hasSide)
@@ -164,11 +165,20 @@ private struct NowPlayingColumn: View {
     let modes: PlayerModesStore
     let layout: FullScreenLayout
     let settings: IslandSettings
+    /// No lyrics or queue beside it: a video's cover may reach past the column.
+    var alone = true
     /// The swipe on the controls, while your fingers move and as it lands (SidePaging).
     @State private var paging = SidePager()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     static let pausedScale: CGFloat = 0.74
+
+    /// "Video in Dia · Chris Williamson" for a video still, so the different cover reads as meant.
+    private func artistLine(video: Bool) -> String {
+        let artist = store.item?.artist ?? ""
+        guard video, let app = store.sourceName else { return artist }
+        return artist.isEmpty ? "Video in \(app)" : "Video in \(app) · \(artist)"
+    }
 
     private func switchSides(to buttons: SideButtons) {
         guard buttons != settings.sideButtons else { return }
@@ -178,9 +188,27 @@ private struct NowPlayingColumn: View {
     }
 
     var body: some View {
+        // A video keeps its wide shape, about 850 pt, and the title, time row and buttons widen to match it, so their
+        // edges line up with the cover's (your picks: 568, 680 and 750 pt were small; 850 on 2026-12-13). The box keeps
+        // the square's height, with the cover centred in it, so the title and controls sit where a song puts them.
+        let kind = store.mediaKind
+        let video = kind.isVideo
+        let fit = CoverFit.frame(pixels: store.artworkPixels, side: layout.artSize, kind: kind, reach: alone)
+        let width = video ? max(layout.columnWidth, fit.width) : layout.columnWidth
         VStack(alignment: .leading, spacing: 22) {
-            ArtworkView(image: store.artwork, size: layout.artSize, cornerRadius: 16)
+            ArtworkView(image: store.artwork, size: layout.artSize, cornerRadius: video ? 12 : 16, frame: fit,
+                        placeholder: video ? "film" : "music.note")
+                .background {
+                    // A soft copy of itself behind a fitted cover, so the space around it isn't empty.
+                    if fit.width < layout.artSize, let image = store.artwork {
+                        Image(nsImage: image).resizable().aspectRatio(contentMode: .fill)
+                            .frame(width: fit.width * 1.5, height: fit.height * 1.5)
+                            .blur(radius: 40).opacity(0.55)
+                            .accessibilityHidden(true)
+                    }
+                }
                 .shadow(color: .black.opacity(0.35), radius: 30, y: 14)
+                .frame(height: layout.artSize)
                 // Paused, the cover steps back to 74% around its centre and comes forward again on play, as Apple Music's
                 // does (measured in your video, 2026-10-07: about 400 → 294 pt). The title and controls stay put.
                 .scaleEffect(store.isPlaying ? 1 : Self.pausedScale)
@@ -195,7 +223,7 @@ private struct NowPlayingColumn: View {
                     Text(store.item?.title ?? "").font(.system(size: 24, weight: .bold))
                 }
                 MarqueeText(trigger: store.item?.identity, gap: 64, bleed: 22) {
-                    Text(store.item?.artist ?? "").font(.system(size: 18)).foregroundStyle(.secondary)
+                    Text(artistLine(video: video)).font(.system(size: 18)).foregroundStyle(.secondary)
                 }
             }
             if let item = store.item {
@@ -205,7 +233,7 @@ private struct NowPlayingColumn: View {
             // 2026-10-30): Shuffle & Repeat ↔ ★ & Output. The same setting, so both places show the same pair. The
             // buttons follow your fingers (2026-11-16).
             TransportRow(store: store, modes: modes, large: true, sideButtons: settings.sideButtons,
-                         pagePosition: paging.position, spacing: layout.controlSpacing)
+                         pagePosition: paging.position, spacing: FullScreenLayout.controlSpacing(for: width))
                 .onSidewaysPaging(changed: { paging.follow($0, on: settings.sideButtons) },
                                   ended: { dx, speed in
                                       paging.land(dx, speed: speed, settings: settings, reduceMotion: reduceMotion) {
@@ -218,7 +246,7 @@ private struct NowPlayingColumn: View {
                 }
                 .frame(maxWidth: .infinity)
         }
-        .frame(width: layout.columnWidth)
+        .frame(width: width)
         .foregroundStyle(.white)
     }
 }
@@ -541,7 +569,9 @@ struct GlassVolumeSlider: View {
         .accessibilityRepresentation {
             Slider(value: Binding(get: { level }, set: { next in
                 guard adjustable else { return }
-                let stepped = LevelStep.next(from: appLevel ?? hud.volume?.level ?? 0, up: next > level, fine: false)
+                let stepped = appLevel != nil
+                    ? LevelStep.nextWholePercent(from: appLevel ?? 0, up: next > level, fine: false)
+                    : LevelStep.next(from: hud.volume?.level ?? 0, up: next > level, fine: false)
                 if appLevel != nil { app?.set(stepped) } else { hud.setVolume(stepped) }
             }), in: 0...1) {
                 Text(appLevel == nil ? "Volume" : "\(app?.player == .spotify ? "Spotify" : "Music") volume")
@@ -584,6 +614,9 @@ struct GlassVolumeSlider: View {
 /// `MovingBackground`'s drifting blobs on top (Core Animation). Black-and-white art gets a deep grey.
 struct FullScreenBackground: View {
     let colors: [TintColor]
+    /// The cover: blurred, it fills the screen over the colours (CoverBackdrop). Nil: the colours alone.
+    var artwork: NSImage?
+    var playing = true
 
     var body: some View {
         let tones = (colors.isEmpty ? [TintColor(hue: 0, saturation: 0, brightness: 0.18)] : colors)
@@ -596,8 +629,10 @@ struct FullScreenBackground: View {
                            center: .init(x: 0.8, y: 0.25), startRadius: 0, endRadius: 700)
             RadialGradient(colors: [tones[tones.count > 3 ? 3 : 0].opacity(0.7), .clear],
                            center: .init(x: 0.2, y: 0.85), startRadius: 0, endRadius: 650)
-            MovingBackground(colors: colors)
+            // The blobs only without a cover: under the blurred cover they'd move unseen.
+            if artwork == nil { MovingBackground(colors: colors) }
             Color.black.opacity(0.18)
+            CoverBackdrop(artwork: artwork, playing: playing)
         }
         .ignoresSafeArea()
     }

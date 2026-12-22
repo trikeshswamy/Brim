@@ -114,8 +114,11 @@ struct FillBar: View {
 }
 
 /// macOS's own volume HUD, in black, to its measured numbers (your screenshot, macOS 27, 2026-12-10): a 20 pt icon
-/// 18 pt from the edge, then 16 segments 3 pt thick with 2 pt gaps over 214 pt, 26 pt from the right edge
-/// (18 + 24 + 19 + 214 + 26 = 301). An app or device name, when there is one, takes the right margin's place.
+/// 18 pt from the edge, then the bar over 214 pt, 26 pt from the right edge (18 + 24 + 19 + 214 + 26 = 301). An app or
+/// device name, when there is one, takes the right margin's place.
+/// The bar, measured again (your screenshot, 2026-12-12: "there's a gap between the slider"): one 4 pt bar with round
+/// ends, cut into 16 square-edged segments by ½ pt hairlines (1 pixel). It was 16 separate 3 pt capsules 2 pt apart,
+/// which read as dashes.
 struct SegmentedLevelBar: View {
     let level: Double
     let dimmed: Bool
@@ -123,22 +126,34 @@ struct SegmentedLevelBar: View {
     let label: String?
     static let segments = 16
     static let barWidth: CGFloat = 214
+    static let thickness: CGFloat = 4
+    static let cut: CGFloat = 0.5
 
     var body: some View {
-        let lit = Int((min(max(level, 0), 1) * Double(Self.segments)).rounded())
+        // Lit segments, with the last one partly lit (¼, ½, ¾), like macOS: a ⌥⇧ press is a quarter of a segment, and
+        // rounding to whole segments hid most of them (your report, 2026-12-12).
+        let lit = min(max(level, 0), 1) * Double(Self.segments)
         HStack(spacing: 0) {
             Image(systemName: symbol)
                 .font(.system(size: 20, weight: .semibold))
                 .contentTransition(.symbolEffect(.replace))
                 .frame(width: 24, alignment: .leading)
             Spacer().frame(width: 19)
-            HStack(spacing: 2) {
+            HStack(spacing: Self.cut) {
                 ForEach(0..<Self.segments, id: \.self) { index in
-                    Capsule()
-                        .fill(index < lit ? Color.white.opacity(dimmed ? 0.4 : 1) : Color.white.opacity(0.28))
-                        .frame(height: 3)
+                    Rectangle()
+                        .fill(Color.white.opacity(0.28))
+                        .overlay(alignment: .leading) {
+                            GeometryReader { box in
+                                Rectangle()
+                                    .fill(Color.white.opacity(dimmed ? 0.4 : 1))
+                                    .frame(width: box.size.width * min(max(lit - Double(index), 0), 1))
+                            }
+                        }
                 }
             }
+            .frame(height: Self.thickness)
+            .clipShape(Capsule())  // round only at the bar's two ends, like macOS
             .frame(width: label == nil ? Self.barWidth : nil)
             .frame(maxWidth: label == nil ? nil : .infinity)
             .animation(.easeOut(duration: 0.12), value: lit)

@@ -10,11 +10,15 @@ struct SafariAccessibilitySnapshot: Equatable, Sendable {
     let position: TimeInterval?
     let duration: TimeInterval?
     let supportsSeek: Bool
+    /// False for a page whose player shows Accessibility no buttons and no time, only its video (a private window on
+    /// a Flowplayer site, 2026-12-16): Brim knows the title, and whether it plays from Safari's own sound.
+    var canPlayPause = true
 
     var nowPlaying: NowPlaying {
         NowPlaying(title: title, artist: "Safari", bundleIdentifier: "com.apple.Safari", isPlaying: isPlaying,
                    duration: duration, elapsed: position, timestamp: .now, playbackRate: 1,
-                   mediaType: "kMRMediaRemoteNowPlayingInfoTypeVideo", supportsSeeking: supportsSeek)
+                   mediaType: "kMRMediaRemoteNowPlayingInfoTypeVideo", supportsSeeking: supportsSeek,
+                   supportsPlayPause: canPlayPause ? nil : false)
     }
 }
 
@@ -29,13 +33,16 @@ enum SafariAccessibilityMedia {
         let position: TimeInterval?
         let duration: TimeInterval?
         let supportsSeek: Bool
+        /// No button and no time: only the page's video was found.
+        var videoOnly = false
     }
 
     nonisolated static func read() -> SafariAccessibilitySnapshot? {
         // The player found last time, re-read in a few requests; a full look only when it's gone (2026-10-26).
         guard let controls = rememberedControls() ?? controls() else { return nil }
         return SafariAccessibilitySnapshot(title: controls.title, isPlaying: controls.isPlaying, position: controls.position,
-                                            duration: controls.duration, supportsSeek: controls.supportsSeek)
+                                            duration: controls.duration, supportsSeek: controls.supportsSeek,
+                                            canPlayPause: !controls.videoOnly)
     }
 
     nonisolated static func perform(_ command: MediaCommand) -> Bool {
@@ -81,6 +88,9 @@ enum SafariAccessibilityMedia {
         let roots = rootWindows(of: app, focusedOnly: focusedOnly)
         guard !roots.isEmpty else { return nil }
 
+        // A window whose page has a video but shows no controls: kept as a last resort, after every window was looked at.
+        var videoOnlyTitle: String?
+
         // Resolve each window independently. The old merged traversal could pair controls from
         // different windows, which made Private Browsing commands look random.
         for root in roots {
@@ -92,6 +102,7 @@ enum SafariAccessibilityMedia {
             var timeRange: (position: TimeInterval, duration: TimeInterval)?
             var title: String?
             var timeElement: AXUIElement?
+            var hasVideo = false
             var nodes = 0
 
             while queueIndex < queue.count, nodes < 8_000 {
@@ -106,6 +117,7 @@ enum SafariAccessibilityMedia {
                 if title == nil, role == "AXWindow" || role == "AXWebArea" {
                     title = nonEmpty(node.title)
                 }
+                if !hasVideo, role == "AXGroup", isMediaElement(node.roleDescription) { hasVideo = true }
                 if role == "AXButton", isEnabled(element), hasPressAction(element) {
                     if pause == nil, isPauseLabel(lower) {
                         pause = element
@@ -127,13 +139,26 @@ enum SafariAccessibilityMedia {
 
             // A Play button alone means the video is paused. Some custom players expose only a live time range while
             // playing, so accept that as a conservative detection signal even when Safari exposes no button.
-            guard pause != nil || play != nil || timeRange != nil else { continue }
+            guard pause != nil || play != nil || timeRange != nil else {
+                if hasVideo, videoOnlyTitle == nil { videoOnlyTitle = title.flatMap(nonEmpty) ?? "Safari video" }
+                continue
+            }
             let chosenTitle = title.flatMap(nonEmpty) ?? "Safari video"
             remembered.set(Remembered.Player(root: root, playPause: pause ?? play, slider: slider, time: timeElement,
                                              title: chosenTitle))
             return makeControls(pause: pause, play: play, slider: slider, timeRange: timeRange, title: chosenTitle)
         }
-        return nil
+        // Not remembered: the next look is a full one again, so a player that shows its buttons later is found.
+        guard let videoOnlyTitle else { return nil }
+        return Controls(playPause: nil, slider: nil, isPlaying: false, title: videoOnlyTitle, position: nil, duration: nil,
+                        supportsSeek: false, videoOnly: true)
+    }
+
+    /// Safari's name for a `<video>` or `<audio>` element. English only: the role description is the one place WebKit
+    /// says "this is media" (its role is a plain AXGroup), and macOS translates it.
+    nonisolated static func isMediaElement(_ roleDescription: String?) -> Bool {
+        guard let value = roleDescription?.lowercased() else { return false }
+        return value == "video playback" || value == "audio playback"
     }
 
     /// Position, duration and seeking from what was found (a full look, or the remembered player re-read).
@@ -211,14 +236,16 @@ enum SafariAccessibilityMedia {
     /// One element's attributes, fetched in a single request to Safari.
     nonisolated private struct Node {
         nonisolated(unsafe) static let attributes = [kAXRoleAttribute, kAXDescriptionAttribute, kAXTitleAttribute, kAXHelpAttribute,
-                                 kAXIdentifierAttribute, kAXValueDescriptionAttribute, kAXChildrenAttribute] as CFArray
+                                 kAXIdentifierAttribute, kAXValueDescriptionAttribute, kAXChildrenAttribute,
+                                 kAXRoleDescriptionAttribute] as CFArray
         var role = "", description: String?, title: String?, help: String?, identifier: String?, valueDescription: String?
+        var roleDescription: String?
         var children: [AXUIElement] = []
 
         init(_ element: AXUIElement) {
             var values: CFArray?
             guard AXUIElementCopyMultipleAttributeValues(element, Self.attributes, AXCopyMultipleAttributeOptions(), &values) == .success,
-                  let list = values as? [AnyObject], list.count == 7 else { return }
+                  let list = values as? [AnyObject], list.count == 8 else { return }
             role = list[0] as? String ?? ""
             description = list[1] as? String
             title = list[2] as? String
@@ -226,6 +253,7 @@ enum SafariAccessibilityMedia {
             identifier = list[4] as? String
             valueDescription = list[5] as? String
             children = (list[6] as? [AXUIElement]) ?? []
+            roleDescription = list[7] as? String
         }
 
         /// What a button or slider calls itself (what `mediaLabel` used to read one attribute at a time).
@@ -235,7 +263,7 @@ enum SafariAccessibilityMedia {
     }
 
     /// Built once (it was rebuilt for every label of every element: most of a scan's own time, 2026-10-26).
-    nonisolated(unsafe) private static let timePattern = try? NSRegularExpression(
+    nonisolated private static let timePattern = try? NSRegularExpression(
         pattern: #"(?<!\d)(\d{1,2}:)?\d{1,2}:\d{2}\s*(?:/|of)\s*(\d{1,2}:)?\d{1,2}:\d{2}(?!\d)"#, options: [.caseInsensitive])
 
     nonisolated private static func parseMediaTimeRange(_ value: String) -> (position: TimeInterval, duration: TimeInterval)? {

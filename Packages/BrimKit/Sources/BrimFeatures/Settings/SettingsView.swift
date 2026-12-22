@@ -291,7 +291,7 @@ public struct SettingsView: View {
                 LabeledContent("Helper restarts", value: "\(nowPlaying.helper.restarts)")
                 LabeledContent("Last update") {
                     if let at = nowPlaying.lastEventAt {
-                        Text(at, style: .relative) + Text(" ago")
+                        Text("\(at, style: .relative) ago")
                     } else {
                         Text("—")
                     }
