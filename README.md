@@ -1,26 +1,44 @@
 <div align="center">
 
-<img src=".github/media/icon.svg" width="96" alt="Brim's icon">
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset=".github/media/still.webp">
+  <img src=".github/media/wake.webp" width="760" alt="Two closed eyes sit in a MacBook's notch. The pointer reaches them, the notch opens into a focus timer, Start is clicked, and it closes again.">
+</picture>
 
 # Brim
 
-**A quiet Dynamic Island for your Mac.**<br>
-Music, lyrics, timers, your next meeting and volume, at the top of the screen.
+Brim lives in your MacBook's notch. Point at it and it opens:<br>
+your music and lyrics, a volume for each app, a focus timer and your next call.
 
-<img src=".github/media/island.jpg" width="680" alt="Brim open under the notch: song, cover, progress and controls">
+[**Download for Mac**](../../releases/latest) &nbsp;·&nbsp; [See it on the website](https://brim-site.vercel.app)
+
+Free and open source, for Apple silicon Macs on macOS 26 or later.
 
 </div>
 
-## What it does
+## Your lecture and Spotify, one swipe apart
 
-- Shows what's playing in Apple Music, Spotify or a browser, with controls and synced lyrics.
-- Shows volume and brightness at the top instead of the corner.
-- Runs a focus timer, shows your next meeting, and keeps your Mac awake when you ask.
-- Free and open source. No account, no tracking, no ads.
+<img src=".github/media/tabs-lecture.webp" width="49%" alt="A lecture playing in the browser Dia, shown in the open notch. A green bar at the right edge shows that Spotify is there too."> <img src=".github/media/tabs-spotify.webp" width="49%" alt="After a swipe: the song playing in Spotify. A yellow bar at the left edge leads back to the lecture.">
+
+Both share the notch. Swipe with two fingers to switch, and the bar at the edge shows where the other one is. Press play on
+one and Brim pauses the other.
+
+## Lyrics, and a volume for each app
+
+<img src=".github/media/lyrics.webp" width="49%" alt="A song playing in the open notch, with its lyrics in place of the title"> <img src=".github/media/sound.webp" width="49%" alt="The Sound page: Dia turned down to 60%, Spotify still at 80%">
+
+Lyrics follow the song in Apple Music, Spotify or your browser. In Sound, turn the lecture down and leave the music where
+it is.
+
+## What else it does
+
+- **Keeps your time.** A focus timer, your next meeting with a Join button, and a way to keep your Mac awake.
+- **Shows volume and brightness** at the top of the screen instead of over your work.
+- **Sleeps.** When nothing is happening, it closes its eyes and stays out of the way.
+
+No account, no tracking, no ads. No notch? Brim draws a small pill at the top of the screen instead.
 
 ## Install
-
-Needs a Mac with Apple silicon and macOS 26 or later.
 
 1. Download `Brim.dmg` from [Releases](../../releases/latest). **Only download Brim from there:** a copy from anywhere
    else may have been changed.
